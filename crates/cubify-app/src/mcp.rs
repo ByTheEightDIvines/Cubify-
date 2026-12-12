@@ -30,6 +30,8 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("paint", "Paint tab: {texture?, tool, color [r,g,b,a], opacity, radius + uv [[u,v]...] on the flat texture, or radius_3d + world [[x,y,z]...] on the surface, new_layer, picture}"),
     ("sculpt", "Sculpt tab: {brush, world [[x,y,z]...] on the surface, radius, strength, invert, symmetry_x}"),
     ("import", "Open a model from another program as a .bmd: {path (.obj .ply .gltf .glb .dae), scale? (game units per file unit), up_z?, fit? (height in game units), vanilla? (a game .bmd or archive: match position / angle / size to it; rigged models get its skeleton), vanilla_model? (which model in that archive)}. Keeps the skeleton and weights; the TP checklist runs on it"),
+    ("cull", "Backface Culling per material, like Blender's: {model, material? (number or name), backface?: true / false}; without backface it lists each material's setting. Off (both sides drawn) is Cubify's default"),
+    ("collision", "The rooms' collision (.kcl + .plc) in the view: {show?, xray? (draw on top), by? (kind | ground | att0 | wall | sound | room), only? (one value, null = all)}; returns each file's prism count against the 16,384 limit and its surface-code counts"),
     ("check", "The TP Modding Checklist on a shown model: {model}. Lists problems that break the game (DRW1 order, materials twice under a joint, indirect table, unbound textures, cut-outs without alpha test, flat shading, textures stored twice) and what saving would fix"),
     ("help", "The Help drop-down for new users: {open: bool, page: guide | hotkeys | icons, guide_page: 1..}"),
     ("stand", "Stand an actor in the scene and lock it for editing: {model, at [x,y,z], yaw (deg), actor_camera: bool, big_view: bool, off: true}"),

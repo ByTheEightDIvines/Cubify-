@@ -158,6 +158,9 @@ pub fn right_panel(app: &mut App, ctx: &egui::Context) {
             crate::theme::section(ui, &th, "Time and weather", "The stage's time of day, weather, room and lighting switches", true, |ui| env_ui(app, ui));
             crate::theme::section(ui, &th, "Animations", "Play, pause and scrub the loaded animations", false, |ui| anim_ui(app, ui));
             crate::theme::section(ui, &th, "Placements", "The stage's placed actors: find, move, edit, duplicate or delete them", false, |ui| place_ui(app, ui));
+            if !app.env.collision.files.is_empty() {
+                crate::theme::section(ui, &th, "Collision", "The rooms' collision (.kcl + .plc): show it in the view, coloured by kind or surface code, and its prism counts", false, |ui| collision_ui(app, ui));
+            }
             crate::theme::section(ui, &th, "Save", "Save edited stage and room files back into archives", false, |ui| save_ui(app, ui));
         });
     });
@@ -205,6 +208,28 @@ fn picked_ui(app: &mut App, ui: &mut egui::Ui) {
         ui.label(if p.translucent { "yes" } else { "no" });
         ui.end_row();
     });
+    let cull = mat.map(|m| m.cull).unwrap_or(0);
+    let mut back = cull == cubify_formats::check::CULL_BACK;
+    let editing = app.shape.session.as_ref().is_some_and(|ss| ss.model == m.name);
+    let mut flip = None;
+    ui.horizontal(|ui| {
+        let r = ui.add_enabled(!editing && mat.is_some(), egui::Checkbox::new(&mut back, "Backface Culling"));
+        let r = r.on_hover_text("Hide this material's faces when seen from behind, like Blender's Backface Culling. Off draws both sides (Cubify's default)");
+        let r = if editing { r.on_disabled_hover_text("Stop editing this model in the Shape tab first") } else { r };
+        if r.changed() {
+            flip = Some(back);
+        }
+        if cull == 1 || cull == 3 {
+            ui.colored_label(egui::Color32::from_rgb(230, 170, 60), if cull == 1 { "(culls front faces)" } else { "(culls both sides)" });
+        }
+    });
+    if let Some(on) = flip {
+        let (mi, material) = (s.mi, p.material);
+        if let Err(e) = set_backface(app, mi, material, on) {
+            app.say(e);
+        }
+        return;
+    }
     let (mmin, mmax) = (m.min, m.max);
     ui.horizontal_wrapped(|ui| {
         if ui.button("Hide piece").on_hover_text("Hide the piece you clicked (it can't be clicked again until you show it)").clicked() {
@@ -640,4 +665,99 @@ mod tests {
         assert_eq!(ray_box([0.0, 50.0, -100.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], 10.0), None);
         assert_eq!(ray_box([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 10.0), Some(0.0));
     }
+}
+
+fn collision_ui(app: &mut App, ui: &mut egui::Ui) {
+    let th = app.themes.theme().clone();
+    let c = &mut app.env.collision;
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        changed |= ui.checkbox(&mut c.show, "Show collision").on_hover_text("Draw the collision over the models").changed();
+        changed |= ui.checkbox(&mut c.xray, "See through").on_hover_text("Draw it on top of everything, even where models hide it").changed();
+    });
+    let mut by = c.by;
+    egui::ComboBox::from_id_salt("col_by").selected_text(by.label()).show_ui(ui, |ui| {
+        for b in crate::colview::By::ALL {
+            ui.selectable_value(&mut by, b, b.label());
+        }
+    });
+    if by != c.by {
+        c.by = by;
+        c.only = None;
+        changed = true;
+    }
+    ui.add_space(4.0);
+    let mut legend: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    if c.by == crate::colview::By::Kind {
+        for f in c.files.iter().filter(|f| f.visible) {
+            for (i, n) in f.kinds().iter().enumerate() {
+                *legend.entry(i as u32).or_insert(0) += n;
+            }
+        }
+    } else {
+        for f in c.files.iter().filter(|f| f.visible) {
+            for (k, n) in f.counts(c.by) {
+                *legend.entry(k).or_insert(0) += n;
+            }
+        }
+    }
+    ui.colored_label(th.text_dim, "Click a colour to show only it; click it again for all.");
+    egui::Grid::new("col_legend").num_columns(3).spacing([8.0, 2.0]).show(ui, |ui| {
+        for (k, n) in &legend {
+            if *n == 0 {
+                continue;
+            }
+            let col = if c.by == crate::colview::By::Kind { crate::colview::KIND_COLS[*k as usize] } else { crate::colview::code_col(*k) };
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+            ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb((col[0] * 255.0) as u8, (col[1] * 255.0) as u8, (col[2] * 255.0) as u8));
+            let label = if c.by == crate::colview::By::Kind { crate::colview::KIND_NAMES[*k as usize].to_string() } else { format!("{} {k}", c.by.key()) };
+            let on = c.only == Some(*k);
+            let r2 = ui.selectable_label(on, label);
+            if resp.clicked() || r2.clicked() {
+                c.only = if on { None } else { Some(*k) };
+                changed = true;
+            }
+            ui.colored_label(th.text_dim, format!("{n} tris"));
+            ui.end_row();
+        }
+    });
+    ui.separator();
+    for f in c.files.iter_mut() {
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut f.visible, "").on_hover_text("Show this file's collision").changed();
+            ui.label(f.name.rsplit(':').next().map(|_| f.name.as_str()).unwrap_or(&f.name));
+        });
+        let over = f.over_limit();
+        let line = format!("   {} prisms of {} allowed{}", f.kcl.prisms, cubify_formats::kcl::PRISM_LIMIT, if f.has_plc { "" } else { "  (no .plc: codes unknown)" });
+        if over {
+            ui.colored_label(egui::Color32::from_rgb(230, 80, 60), format!("{line}  - OVER: Link's shadow on it can crash the game"));
+        } else {
+            ui.colored_label(th.text_dim, line);
+        }
+    }
+    if changed {
+        c.touch();
+    }
+}
+
+pub fn set_backface(app: &mut App, mi: usize, material: usize, on: bool) -> Result<String, String> {
+    let v = app.view.as_ref().ok_or("nothing is open")?;
+    let m = v.models.get(mi).ok_or("no such model")?;
+    let name = m.name.clone();
+    if app.shape.session.as_ref().is_some_and(|s| s.model == name) {
+        return Err("Stop editing this model in the Shape tab first".into());
+    }
+    let mat_name = m.bmd.materials.get(material).map(|x| x.name.clone()).unwrap_or_default();
+    let bytes = app.edited_models.get(&name).cloned().unwrap_or_else(|| m.file.as_ref().clone());
+    let mode = if on { cubify_formats::check::CULL_BACK } else { cubify_formats::check::CULL_NONE };
+    let nb = cubify_formats::check::set_cull(&bytes, material, mode).map_err(|e| e.to_string())?;
+    app.edited_models.insert(name.clone(), nb.clone());
+    clear_pick(app);
+    if let Some(v) = app.view.as_mut() {
+        v.models.retain(|x| x.name != name);
+    }
+    app.read_model(name.clone(), nb);
+    let msg = format!("{name}: Backface Culling {} on {mat_name}", if on { "on" } else { "off" });
+    app.say(msg.clone());
+    Ok(msg)
 }

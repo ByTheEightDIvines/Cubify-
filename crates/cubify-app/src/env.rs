@@ -181,6 +181,7 @@ pub struct Env {
     pub senses: bool,
     pub lantern: bool,
     pub lake_dry: bool,
+    pub collision: crate::colview::ColState,
 }
 
 impl Default for Env {
@@ -215,6 +216,7 @@ impl Default for Env {
             date: 0,
             lens: true,
             weather: Default::default(),
+            collision: Default::default(),
         }
     }
 }

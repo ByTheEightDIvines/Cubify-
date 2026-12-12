@@ -804,6 +804,50 @@ fn root_bounds_fix(f: &mut File, bx: [f32; 6], radius: f32) -> Result<(), Format
     Ok(())
 }
 
+pub const CULL_NONE: u32 = 0;
+pub const CULL_BACK: u32 = 2;
+
+pub fn set_cull(d: &[u8], material: usize, mode: u32) -> Result<Vec<u8>, FormatError> {
+    let mut f = split(d)?;
+    let mut m = f.sec(b"MAT3").cloned().ok_or_else(|| FormatError("the model has no materials (MAT3)".into()))?;
+    let n = rd16(&m, 8)? as usize;
+    if material >= n {
+        return err(format!("the model has {n} materials, not {}", material + 1));
+    }
+    let offs = mat3_offs(&m)?;
+    let entries = table_len(&m, &offs, 0) / INIT;
+    let remap: Vec<usize> = (0..n).map(|i| rd16(&m, offs[1] as usize + 2 * i).map(|x| x as usize)).collect::<Result<_, _>>()?;
+    let mut entry = remap[material];
+    if entry >= entries {
+        return err("the material points past the material table");
+    }
+    if remap.iter().enumerate().any(|(i, &e)| e == entry && i != material) {
+        let at = offs[0] as usize + entry * INIT;
+        let copy = m[at..at + INIT].to_vec();
+        entry = grow_table(&mut m, 0, INIT, &[copy])?;
+        let offs = mat3_offs(&m)?;
+        wr16(&mut m, offs[1] as usize + 2 * material, entry as u16);
+    }
+    let offs = mat3_offs(&m)?;
+    let culls = table_len(&m, &offs, 4) / 4;
+    let mut slot = None;
+    for k in 0..culls {
+        if rd32(&m, offs[4] as usize + 4 * k)? == mode {
+            slot = Some(k);
+            break;
+        }
+    }
+    let slot = match slot {
+        Some(k) => k,
+        None => grow_table(&mut m, 4, 4, &[mode.to_be_bytes().to_vec()])?,
+    };
+    let offs = mat3_offs(&m)?;
+    m[offs[0] as usize + entry * INIT + 1] = slot as u8;
+    finish(&mut m);
+    *f.sec_mut(b"MAT3").expect("MAT3") = m;
+    Ok(join(&f))
+}
+
 pub fn problems(d: &[u8]) -> Result<Vec<String>, FormatError> {
     let b = bmd::read(d, "model")?;
     let f = split(d)?;
@@ -1098,6 +1142,21 @@ mod tests {
         assert_eq!(ns(&fe), ns(&ob), "a turned-round shape keeps its normals");
         let (_, rep) = failsafe(&bad, Some(&bad)).unwrap();
         assert!(!rep.fixed.iter().any(|p| p.contains("backfaced")) && rep.left.is_empty(), "{rep:?}");
+    }
+
+    #[test]
+    fn backface_culling_per_material() {
+        let d = model();
+        let b = bmd::read(&d, "x").unwrap();
+        assert!(b.materials.iter().all(|m| m.cull == CULL_NONE), "Cubify writes culling off");
+        let on = set_cull(&d, 1, CULL_BACK).unwrap();
+        let ob = bmd::read(&on, "x").unwrap();
+        assert_eq!(ob.materials.iter().map(|m| m.cull).collect::<Vec<_>>(), vec![CULL_NONE, CULL_BACK, CULL_NONE]);
+        assert_eq!(geometry(&on), geometry(&d));
+        assert_eq!(problems(&on).unwrap(), Vec::<String>::new());
+        let off = set_cull(&on, 1, CULL_NONE).unwrap();
+        assert!(bmd::read(&off, "x").unwrap().materials.iter().all(|m| m.cull == CULL_NONE));
+        assert!(set_cull(&d, 9, CULL_BACK).is_err());
     }
 
     #[test]

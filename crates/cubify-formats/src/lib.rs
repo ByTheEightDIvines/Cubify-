@@ -6,6 +6,7 @@ pub mod bytes;
 pub mod check;
 pub mod gxtex;
 pub mod import;
+pub mod kcl;
 pub mod rarc;
 pub mod skeleton;
 pub mod texedit;

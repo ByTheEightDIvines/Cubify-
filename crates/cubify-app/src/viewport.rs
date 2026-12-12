@@ -113,6 +113,7 @@ pub struct Viewport {
     bloom: Option<crate::bloom::Bloom>,
     fx: Option<crate::fx::Fx>,
     marks: Option<crate::marks::Marks>,
+    colview: Option<crate::colview::ColView>,
     pub models: Vec<GpuModel>,
     pub shade: bool,
     pub ambient: f32,
@@ -323,6 +324,7 @@ impl Viewport {
             bloom: None,
             fx: None,
             marks: None,
+            colview: None,
             models: Vec::new(),
             shade: false,
             ambient: 1.0,
@@ -784,6 +786,10 @@ impl Viewport {
     }
 
     fn draw_marks(&mut self, rs: &egui_wgpu::RenderState, encoder: &mut wgpu::CommandEncoder, cv: &wgpu::TextureView, dv: &wgpu::TextureView, look: &Look, aspect: f32) {
+        if look.env.collision.show && !look.env.collision.files.is_empty() {
+            let c = self.colview.get_or_insert_with(|| crate::colview::ColView::new(rs, COLOR_FORMAT, DEPTH_FORMAT));
+            c.draw(rs, encoder, cv, dv, &look.camera.view_proj(aspect), &look.env.collision);
+        }
         let list = Self::mark_list(look);
         if list.is_empty() {
             return;

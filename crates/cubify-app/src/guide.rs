@@ -79,7 +79,7 @@ pub const PAGES: &[Page] = &[
         body: &[
             Text("The right-hand panel of the View tab is where you look things over."),
             Keys(&[
-                ("Picked", "Click any piece in the view to see its model, material and texture. Hide it, show only it, or frame it."),
+                ("Picked", "Click any piece in the view to see its model, material and texture. Hide it, show only it, or frame it. Its Backface Culling box (like Blender's, per material) hides the material's back sides; off, both sides draw."),
                 ("Time and weather", "Change the hour, the weather and the room's lighting, just like in the game."),
                 ("Animations", "Play, pause and scrub through animations."),
                 ("Placements", "The actors and objects a stage places: look at them, move them, copy or add new ones."),

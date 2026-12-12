@@ -64,6 +64,8 @@ pub fn run(app: &mut App, rs: &RenderState, link: &Link, cmd: &Command) -> Value
         "stand" => stand_cmd(app, b),
         "help" => help_cmd(app, b),
         "check" => check_cmd(app, b),
+        "collision" => collision_cmd(app, b),
+        "cull" => cull_cmd(app, b),
         "import" => crate::importer::import_cmd(app, b),
         "log" => {
             let n = b.get("last").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
@@ -1105,4 +1107,53 @@ fn stand_cmd(app: &mut App, b: &Value) -> Res {
     }
     crate::stand::apply(app);
     Ok(json!({ "actor": app.stand.actor, "with": app.stand.with, "at": app.stand.pos, "yaw": r1(app.stand.yaw.to_degrees()), "actor_camera": app.stand.actor_cam, "camera": camera_json(&app.camera) }))
+}
+
+fn collision_cmd(app: &mut App, b: &Value) -> Res {
+    let c = &mut app.env.collision;
+    if let Some(v) = b.get("show").and_then(|v| v.as_bool()) {
+        c.show = v;
+    }
+    if let Some(v) = b.get("xray").and_then(|v| v.as_bool()) {
+        c.xray = v;
+    }
+    if let Some(v) = b.get("by").and_then(|v| v.as_str()) {
+        c.by = crate::colview::By::ALL.iter().copied().find(|x| x.key() == v).ok_or_else(|| format!("by: one of {}", crate::colview::By::ALL.map(|x| x.key()).join(", ")))?;
+        c.only = None;
+    }
+    if let Some(v) = b.get("only") {
+        c.only = v.as_u64().map(|x| x as u32);
+    }
+    c.touch();
+    let files: Vec<Value> = c
+        .files
+        .iter()
+        .map(|f| {
+            let k = f.kinds();
+            json!({
+                "name": f.name, "prisms": f.kcl.prisms, "limit": cubify_formats::kcl::PRISM_LIMIT, "over_limit": f.over_limit(),
+                "tris": f.kcl.tris.len(), "codes": f.codes.len(), "has_plc": f.has_plc,
+                "floor": k[0], "wall": k[1], "roof": k[2], "water": k[3], "link_through": k[4],
+                "by": f.counts(c.by).iter().map(|(a, n)| json!([a, n])).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({ "show": c.show, "xray": c.xray, "by": c.by.key(), "only": c.only, "files": files }))
+}
+
+fn cull_cmd(app: &mut App, b: &Value) -> Res {
+    let model = b.get("model").and_then(|v| v.as_str()).ok_or("cull needs a model name")?;
+    let v = app.view.as_ref().ok_or("nothing is open")?;
+    let mi = v.models.iter().position(|m| m.name == model).or_else(|| v.models.iter().position(|m| m.name.ends_with(&format!("/{model}")))).ok_or_else(|| format!("no model {model}"))?;
+    let mats: Vec<Value> = v.models[mi].bmd.materials.iter().enumerate().map(|(i, m)| json!({ "index": i, "name": m.name, "backface_culling": m.cull == cubify_formats::check::CULL_BACK, "cull": m.cull })).collect();
+    let Some(on) = b.get("backface").and_then(|v| v.as_bool()) else {
+        return Ok(json!({ "model": model, "materials": mats }));
+    };
+    let material = match b.get("material") {
+        Some(Value::Number(n)) => n.as_u64().ok_or("material: a number or a name")? as usize,
+        Some(Value::String(s)) => v.models[mi].bmd.materials.iter().position(|m| &m.name == s).ok_or_else(|| format!("no material {s}"))?,
+        _ => return Err("cull needs the material (number or name) and backface: true / false".into()),
+    };
+    let msg = crate::gui::set_backface(app, mi, material, on)?;
+    Ok(json!({ "model": model, "material": material, "backface": on, "message": msg }))
 }

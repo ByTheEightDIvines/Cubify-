@@ -20,6 +20,7 @@ mod anim;
 mod bloom;
 mod build;
 mod camera;
+mod colview;
 mod commands;
 mod dusk;
 mod duskkind;
@@ -408,6 +409,14 @@ impl App {
             }
             if low.ends_with(".kcl") {
                 self.cols.push(weather::parse_kcl(&f.data, &format!("{name}:{}", f.path)));
+                let stem = low.rsplit('/').next().unwrap_or(&low).trim_end_matches(".kcl").to_string();
+                let plc = arc.files.iter().find(|g| {
+                    let gl = g.path.to_ascii_lowercase();
+                    gl.ends_with(".plc") && gl.rsplit('/').next().unwrap_or(&gl).trim_end_matches(".plc") == stem
+                });
+                if let Err(e) = self.env.collision.add(format!("{name}:{}", f.path), &f.data, plc.map(|g| g.data.as_slice())) {
+                    self.say(e);
+                }
             } else if low.ends_with(".dzb") {
                 self.cols.push(weather::parse_dzb(&f.data, &format!("{name}:{}", f.path)));
             }
