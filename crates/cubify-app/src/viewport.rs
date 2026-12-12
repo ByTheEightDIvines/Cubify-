@@ -786,7 +786,7 @@ impl Viewport {
     }
 
     fn draw_marks(&mut self, rs: &egui_wgpu::RenderState, encoder: &mut wgpu::CommandEncoder, cv: &wgpu::TextureView, dv: &wgpu::TextureView, look: &Look, aspect: f32) {
-        if look.env.collision.show && !look.env.collision.files.is_empty() {
+        if look.env.collision.show && !look.env.collision.verts.is_empty() {
             let c = self.colview.get_or_insert_with(|| crate::colview::ColView::new(rs, COLOR_FORMAT, DEPTH_FORMAT));
             c.draw(rs, encoder, cv, dv, &look.camera.view_proj(aspect), &look.env.collision);
         }

@@ -158,8 +158,8 @@ pub fn right_panel(app: &mut App, ctx: &egui::Context) {
             crate::theme::section(ui, &th, "Time and weather", "The stage's time of day, weather, room and lighting switches", true, |ui| env_ui(app, ui));
             crate::theme::section(ui, &th, "Animations", "Play, pause and scrub the loaded animations", false, |ui| anim_ui(app, ui));
             crate::theme::section(ui, &th, "Placements", "The stage's placed actors: find, move, edit, duplicate or delete them", false, |ui| place_ui(app, ui));
-            if !app.env.collision.files.is_empty() {
-                crate::theme::section(ui, &th, "Collision", "The rooms' collision (.kcl + .plc): show it in the view, coloured by kind or surface code, and its prism counts", false, |ui| collision_ui(app, ui));
+            if app.env.collision.files > 0 {
+                crate::theme::section(ui, &th, "Collision", "The loaded collision (.kcl / .dzb) drawn see-through over the scene: green floor, blue wall, red ceiling", false, |ui| collision_ui(app, ui));
             }
             crate::theme::section(ui, &th, "Save", "Save edited stage and room files back into archives", false, |ui| save_ui(app, ui));
         });
@@ -670,74 +670,19 @@ mod tests {
 fn collision_ui(app: &mut App, ui: &mut egui::Ui) {
     let th = app.themes.theme().clone();
     let c = &mut app.env.collision;
-    let mut changed = false;
+    ui.checkbox(&mut c.show, "Show collision").on_hover_text("Draw the loaded .kcl and .dzb collision see-through over the scene");
     ui.horizontal(|ui| {
-        changed |= ui.checkbox(&mut c.show, "Show collision").on_hover_text("Draw the collision over the models").changed();
-        changed |= ui.checkbox(&mut c.xray, "See through").on_hover_text("Draw it on top of everything, even where models hide it").changed();
+        ui.label("Opacity");
+        ui.add(egui::Slider::new(&mut c.alpha, 0.05..=1.0).fixed_decimals(2));
     });
-    let mut by = c.by;
-    egui::ComboBox::from_id_salt("col_by").selected_text(by.label()).show_ui(ui, |ui| {
-        for b in crate::colview::By::ALL {
-            ui.selectable_value(&mut by, b, b.label());
-        }
-    });
-    if by != c.by {
-        c.by = by;
-        c.only = None;
-        changed = true;
-    }
-    ui.add_space(4.0);
-    let mut legend: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
-    if c.by == crate::colview::By::Kind {
-        for f in c.files.iter().filter(|f| f.visible) {
-            for (i, n) in f.kinds().iter().enumerate() {
-                *legend.entry(i as u32).or_insert(0) += n;
-            }
-        }
-    } else {
-        for f in c.files.iter().filter(|f| f.visible) {
-            for (k, n) in f.counts(c.by) {
-                *legend.entry(k).or_insert(0) += n;
-            }
-        }
-    }
-    ui.colored_label(th.text_dim, "Click a colour to show only it; click it again for all.");
-    egui::Grid::new("col_legend").num_columns(3).spacing([8.0, 2.0]).show(ui, |ui| {
-        for (k, n) in &legend {
-            if *n == 0 {
-                continue;
-            }
-            let col = if c.by == crate::colview::By::Kind { crate::colview::KIND_COLS[*k as usize] } else { crate::colview::code_col(*k) };
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+    ui.horizontal(|ui| {
+        for (name, col) in [("floor", crate::colview::FLOOR), ("wall", crate::colview::WALL), ("ceiling", crate::colview::CEILING)] {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb((col[0] * 255.0) as u8, (col[1] * 255.0) as u8, (col[2] * 255.0) as u8));
-            let label = if c.by == crate::colview::By::Kind { crate::colview::KIND_NAMES[*k as usize].to_string() } else { format!("{} {k}", c.by.key()) };
-            let on = c.only == Some(*k);
-            let r2 = ui.selectable_label(on, label);
-            if resp.clicked() || r2.clicked() {
-                c.only = if on { None } else { Some(*k) };
-                changed = true;
-            }
-            ui.colored_label(th.text_dim, format!("{n} tris"));
-            ui.end_row();
+            ui.label(name);
         }
     });
-    ui.separator();
-    for f in c.files.iter_mut() {
-        ui.horizontal(|ui| {
-            changed |= ui.checkbox(&mut f.visible, "").on_hover_text("Show this file's collision").changed();
-            ui.label(f.name.rsplit(':').next().map(|_| f.name.as_str()).unwrap_or(&f.name));
-        });
-        let over = f.over_limit();
-        let line = format!("   {} prisms of {} allowed{}", f.kcl.prisms, cubify_formats::kcl::PRISM_LIMIT, if f.has_plc { "" } else { "  (no .plc: codes unknown)" });
-        if over {
-            ui.colored_label(egui::Color32::from_rgb(230, 80, 60), format!("{line}  - OVER: Link's shadow on it can crash the game"));
-        } else {
-            ui.colored_label(th.text_dim, line);
-        }
-    }
-    if changed {
-        c.touch();
-    }
+    ui.colored_label(th.text_dim, format!("{} collision files, {} triangles. Looking down from above shows the ceilings (red) first: use eye-height cameras.", c.files, c.triangles()));
 }
 
 pub fn set_backface(app: &mut App, mi: usize, material: usize, on: bool) -> Result<String, String> {

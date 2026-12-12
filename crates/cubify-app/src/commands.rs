@@ -1114,31 +1114,10 @@ fn collision_cmd(app: &mut App, b: &Value) -> Res {
     if let Some(v) = b.get("show").and_then(|v| v.as_bool()) {
         c.show = v;
     }
-    if let Some(v) = b.get("xray").and_then(|v| v.as_bool()) {
-        c.xray = v;
+    if let Some(v) = b.get("alpha").and_then(|v| v.as_f64()) {
+        c.alpha = (v as f32).clamp(0.0, 1.0);
     }
-    if let Some(v) = b.get("by").and_then(|v| v.as_str()) {
-        c.by = crate::colview::By::ALL.iter().copied().find(|x| x.key() == v).ok_or_else(|| format!("by: one of {}", crate::colview::By::ALL.map(|x| x.key()).join(", ")))?;
-        c.only = None;
-    }
-    if let Some(v) = b.get("only") {
-        c.only = v.as_u64().map(|x| x as u32);
-    }
-    c.touch();
-    let files: Vec<Value> = c
-        .files
-        .iter()
-        .map(|f| {
-            let k = f.kinds();
-            json!({
-                "name": f.name, "prisms": f.kcl.prisms, "limit": cubify_formats::kcl::PRISM_LIMIT, "over_limit": f.over_limit(),
-                "tris": f.kcl.tris.len(), "codes": f.codes.len(), "has_plc": f.has_plc,
-                "floor": k[0], "wall": k[1], "roof": k[2], "water": k[3], "link_through": k[4],
-                "by": f.counts(c.by).iter().map(|(a, n)| json!([a, n])).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
-    Ok(json!({ "show": c.show, "xray": c.xray, "by": c.by.key(), "only": c.only, "files": files }))
+    Ok(json!({ "show": c.show, "alpha": c.alpha, "files": c.files, "triangles": c.triangles() }))
 }
 
 fn cull_cmd(app: &mut App, b: &Value) -> Res {
