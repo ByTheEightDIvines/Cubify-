@@ -292,6 +292,7 @@ pub const PAGES: &[Page] = &[
                 ("Unbound texture slots", "Stages reading a texture that isn't there"),
                 ("Alpha tests", "See-through textures that need one to draw right"),
                 ("Flat shading", "Faces get smooth normals"),
+                ("Backfaced normals", "Normals pointing away from their face light it from behind: turned to the front, or the triangles turned round"),
                 ("Duplicate textures", "The same picture stored twice"),
                 ("Bounding box", "Too small a box makes the model vanish from view"),
             ]),

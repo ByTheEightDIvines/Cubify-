@@ -36,7 +36,7 @@ from other programs, puts them where the game expects them, and packs everything
 - Save as `.bmd`, as a ready-made `.arc`, or add straight to a `.dusk`
 
 **Ship it**
-- **Model checklist**: every `.bmd` Cubify saves is checked for problems that crash, freeze or break the game (draw matrix order, repeated materials, indirect textures, unbound texture slots, missing alpha tests, flat shading, duplicate textures, bounding boxes) and fixed before it's written
+- **Model checklist**: every `.bmd` Cubify saves is checked for problems that crash, freeze or break the game (draw matrix order, repeated materials, indirect textures, unbound texture slots, missing alpha tests, flat shading, backfaced normals, duplicate textures, bounding boxes) and fixed before it's written
 - **Dusklight mod builder**: tick what kind of mod you're making and each file goes to the right place in the `.dusk`. Replace whole archives, or just one file inside one
 - Export to OBJ, glTF / GLB, DAE, PLY and STL
 
@@ -93,7 +93,6 @@ Run the tests with `cargo test --workspace`.
 | `crates/cubify-mesh` | Mesh editing |
 | `crates/cubify-paint` | Texture painting |
 | `tools` | Icon, app bundle and test scripts |
-| `reference` | The older web viewer and check scripts Cubify grew out of |
 
 ## License
 

@@ -605,6 +605,80 @@ fn flat_shapes(b: &Bmd, e: &EditModel) -> Vec<usize> {
     out
 }
 
+fn backfaced_shapes(e: &EditModel) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (si, s) in e.shapes.iter().enumerate() {
+        if !s.has_normal {
+            continue;
+        }
+        let n = backfaced_corners(s).len();
+        if n > 0 {
+            out.push((si, n));
+        }
+    }
+    out
+}
+
+fn backfaced_corners(s: &crate::bmdedit::EditShape) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (ti, t) in s.tris.iter().enumerate() {
+        let p = t.map(|k| s.verts[k as usize].pos);
+        let back = unit(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        if back == [0.0; 3] {
+            continue;
+        }
+        for (c, &k) in t.iter().enumerate() {
+            let n = unit(s.verts[k as usize].nrm);
+            if n != [0.0; 3] && dot(n, back) > 1e-3 {
+                out.push((ti, c));
+            }
+        }
+    }
+    out
+}
+
+fn face_front(e: &mut EditModel, shapes: &[usize]) -> (usize, usize) {
+    let (mut turned, mut tipped) = (0, 0);
+    for &si in shapes {
+        let s = &mut e.shapes[si];
+        let corners = s.tris.len() * 3;
+        if backfaced_corners(s).len() * 2 > corners {
+            for t in s.tris.iter_mut() {
+                t.swap(1, 2);
+            }
+            turned += 1;
+        }
+        let mut copies: HashMap<(u32, [i64; 3]), u32> = HashMap::new();
+        for (ti, c) in backfaced_corners(s) {
+            let t = s.tris[ti];
+            let p = t.map(|k| s.verts[k as usize].pos);
+            let front = unit(cross(sub(p[2], p[0]), sub(p[1], p[0])));
+            let k = t[c];
+            let n = unit(s.verts[k as usize].nrm);
+            let d = dot(n, front);
+            let mut r = unit([n[0] - 2.0 * d * front[0], n[1] - 2.0 * d * front[1], n[2] - 2.0 * d * front[2]]);
+            if dot(r, front) < 0.05 {
+                r = front;
+            }
+            let key = (k, pkey(r));
+            let nk = match copies.get(&key) {
+                Some(&nk) => nk,
+                None => {
+                    let mut v = s.verts[k as usize].clone();
+                    v.nrm = r;
+                    s.verts.push(v);
+                    let nk = (s.verts.len() - 1) as u32;
+                    copies.insert(key, nk);
+                    nk
+                }
+            };
+            s.tris[ti][c] = nk;
+            tipped += 1;
+        }
+    }
+    (turned, tipped)
+}
+
 fn smooth(e: &mut EditModel, shapes: &[usize]) {
     for &si in shapes {
         let s = &mut e.shapes[si];
@@ -761,6 +835,10 @@ pub fn problems(d: &[u8]) -> Result<Vec<String>, FormatError> {
         if !fl.is_empty() {
             out.push(format!("{} lit shapes are flat shaded (one normal per face)", fl.len()));
         }
+        let bf: usize = backfaced_shapes(&e).iter().map(|x| x.1).sum();
+        if bf > 0 {
+            out.push(format!("{bf} vertex normals point away from their face (backfaced: lit as if from behind)"));
+        }
     }
     let dt = duplicate_textures(&b, d);
     if dt > 0 {
@@ -800,6 +878,7 @@ pub fn failsafe(d: &[u8], original: Option<&[u8]>) -> Result<(Vec<u8>, Report), 
     let mut rep = Report::default();
     let b = bmd::read(&cur, "model")?;
     let orig = original.and_then(|o| bmd::read(o, "original").ok().map(|ob| (o, ob)));
+    let orig_back: Vec<usize> = orig.as_ref().and_then(|(_, ob)| EditModel::from_bmd(ob).ok()).map(|e| backfaced_shapes(&e).into_iter().map(|x| x.0).collect()).unwrap_or_default();
     let (orig_flat, orig_cut): (Vec<usize>, Vec<usize>) = match &orig {
         Some((o, ob)) => (
             EditModel::from_bmd(ob).map(|e| flat_shapes(ob, &e)).unwrap_or_default(),
@@ -817,12 +896,27 @@ pub fn failsafe(d: &[u8], original: Option<&[u8]>) -> Result<(Vec<u8>, Report), 
         }
         if !fl.is_empty() {
             smooth(&mut e, &fl);
+        }
+        let (bf, bkept): (Vec<(usize, usize)>, Vec<(usize, usize)>) = backfaced_shapes(&e).into_iter().partition(|x| !orig_back.contains(&x.0));
+        if !bkept.is_empty() {
+            rep.notes.push(format!("{} vertex normals face away from their face as in the opened model (left as they are)", bkept.iter().map(|x| x.1).sum::<usize>()));
+        }
+        let (turned, tipped) = if bf.is_empty() { (0, 0) } else { face_front(&mut e, &bf.iter().map(|x| x.0).collect::<Vec<_>>()) };
+        if !fl.is_empty() || turned + tipped > 0 {
             match bmdedit::write(&cur, &b, &e) {
                 Ok(out) => {
                     cur = out;
-                    rep.fixed.push(format!("smooth normals on {} flat-shaded shapes", fl.len()));
+                    if !fl.is_empty() {
+                        rep.fixed.push(format!("smooth normals on {} flat-shaded shapes", fl.len()));
+                    }
+                    if turned > 0 {
+                        rep.fixed.push(format!("{turned} shapes had their triangles wound against their normals: turned round"));
+                    }
+                    if tipped > 0 {
+                        rep.fixed.push(format!("{tipped} backfaced vertex normals tipped back to the front"));
+                    }
                 }
-                Err(er) => rep.left.push(format!("flat-shaded shapes could not be smoothed: {er}")),
+                Err(er) => rep.left.push(format!("normals could not be fixed: {er}")),
             }
         }
     }
@@ -891,7 +985,7 @@ pub fn failsafe(d: &[u8], original: Option<&[u8]>) -> Result<(Vec<u8>, Report), 
 
     rep.left = problems(&cur)?
         .into_iter()
-        .filter(|p| !((p.contains("flat shaded") && !orig_flat.is_empty()) || (p.contains("no alpha test") && !orig_cut.is_empty()) || (p.contains("bounding box") && orig_bounds)))
+        .filter(|p| !((p.contains("flat shaded") && !orig_flat.is_empty()) || (p.contains("backfaced") && !orig_back.is_empty()) || (p.contains("no alpha test") && !orig_cut.is_empty()) || (p.contains("bounding box") && orig_bounds)))
         .collect();
     let b = bmd::read(&cur, "model")?;
     rep.notes.extend(notes(&b, &cur));
@@ -972,6 +1066,38 @@ mod tests {
         let (out, rep) = failsafe(&d, None).unwrap();
         assert!(rep.fixed.is_empty() && rep.left.is_empty(), "{rep:?}");
         assert_eq!(out, d);
+    }
+
+    #[test]
+    fn backfaced_normals_are_turned_to_the_front() {
+        let d = model();
+        let b = bmd::read(&d, "x").unwrap();
+        let mut e = EditModel::from_bmd(&b).unwrap();
+        assert!(backfaced_shapes(&e).is_empty(), "the writer's own model has none");
+        let good_n: Vec<[f32; 3]> = e.shapes[0].verts.iter().map(|v| v.nrm).collect();
+        for v in e.shapes[0].verts.iter_mut().take(3) {
+            v.nrm = [-v.nrm[0], -v.nrm[1], -v.nrm[2]];
+        }
+        for t in e.shapes[1].tris.iter_mut() {
+            t.swap(1, 2);
+        }
+        let bad = bmdedit::write(&d, &b, &e).unwrap();
+        assert!(!good_n.is_empty());
+        assert!(problems(&bad).unwrap().iter().any(|p| p.contains("backfaced")), "{:?}", problems(&bad));
+        let (fixed, rep) = failsafe(&bad, None).unwrap();
+        assert!(rep.fixed.iter().any(|p| p.contains("backfaced")) && rep.fixed.iter().any(|p| p.contains("turned round")) && rep.left.is_empty(), "{rep:?}");
+        assert_eq!(problems(&fixed).unwrap(), Vec::<String>::new());
+        let fe = EditModel::from_bmd(&bmd::read(&fixed, "f").unwrap()).unwrap();
+        let ob = EditModel::from_bmd(&b).unwrap();
+        let ns = |e: &EditModel| -> Vec<[i64; 3]> {
+            let mut v: Vec<[i64; 3]> = e.shapes[1].verts.iter().map(|v| pkey(v.nrm)).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        assert_eq!(ns(&fe), ns(&ob), "a turned-round shape keeps its normals");
+        let (_, rep) = failsafe(&bad, Some(&bad)).unwrap();
+        assert!(!rep.fixed.iter().any(|p| p.contains("backfaced")) && rep.left.is_empty(), "{rep:?}");
     }
 
     #[test]
