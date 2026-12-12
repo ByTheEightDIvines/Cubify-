@@ -1,0 +1,8 @@
+[package]
+name = "cubify-paint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cubify's painting engine (Paint tab): layers, image layers, blend modes, brushes (paint, erase, smudge, clone, blur, sharpen, dodge, burn, recolour), fill, undo, the paint file. No outside dependencies."
+
+[dependencies]

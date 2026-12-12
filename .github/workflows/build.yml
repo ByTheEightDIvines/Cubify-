@@ -1,0 +1,82 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: cubify-windows
+            exe: target/release/cubify.exe
+          - os: ubuntu-latest
+            name: cubify-linux
+            exe: target/release/cubify
+          - os: macos-latest
+            name: cubify-macos
+            exe: Cubify-mac.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libgtk-3-dev libdbus-1-dev pkg-config
+      - name: Test
+        run: cargo test --workspace
+      - name: Build
+        run: cargo build --release
+      - name: Mac app bundle
+        if: runner.os == 'macOS'
+        run: tools/mac_bundle.sh target/release/cubify Cubify-mac.zip
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          retention-days: 3
+          name: ${{ matrix.name }}
+          path: ${{ matrix.exe }}
+
+  render-test:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Libraries, virtual screen, software GPU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libgtk-3-dev libdbus-1-dev pkg-config \
+            xvfb mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri libegl1 libxkbcommon-x11-0 imagemagick xdotool
+      - name: Build
+        run: cargo build --release --bin cubify && cargo build --release -p cubify-formats --example testmodel
+      - name: Test model and picture
+        run: |
+          mkdir -p /tmp/rt
+          target/release/examples/testmodel /tmp/rt/test.bmd
+          convert -size 256x256 radial-gradient:yellow-orange -fill '#2040c0' -draw "circle 128,128 128,70" \
+            -fill white -draw "rectangle 60,118 196,138" /tmp/rt/stencil.png
+      - name: Run Cubify and drive every tab
+        run: |
+          Xvfb :99 -screen 0 1600x1000x24 &
+          sleep 2
+          export DISPLAY=:99 WAYLAND_DISPLAY= XDG_SESSION_TYPE=x11
+          python3 tools/render_test.py target/release/cubify /tmp/rt/test.bmd /tmp/rt/stencil.png /tmp/rt/out \
+            || (echo "--- retry on OpenGL"; WGPU_BACKEND=gl python3 tools/render_test.py target/release/cubify /tmp/rt/test.bmd /tmp/rt/stencil.png /tmp/rt/out2)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          retention-days: 3
+          name: render-test
+          path: /tmp/rt

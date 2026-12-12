@@ -1,0 +1,9 @@
+[package]
+name = "cubify-gx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The GameCube's graphics pipeline for Cubify: J3D materials (TEV) to WGSL shaders, texture matrices, GX state."
+
+[dependencies]
+cubify-formats = { path = "../cubify-formats" }

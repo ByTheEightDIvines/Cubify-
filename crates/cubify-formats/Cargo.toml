@@ -1,0 +1,8 @@
+[package]
+name = "cubify-formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Readers and writers for game file formats (Yaz0, RARC, BMD/BDL, BTI, ...). No GUI, no GPU."
+
+[dependencies]

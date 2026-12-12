@@ -1,0 +1,9 @@
+[package]
+name = "cubify-mesh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cubify's mesh editing engine (Shape tab): welded points, selection, undo with selections, proportional editing, transforms and mesh tools. No outside dependencies."
+
+[dependencies]
+cubify-formats = { path = "../cubify-formats" }

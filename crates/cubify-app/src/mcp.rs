@@ -1,0 +1,386 @@
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+const PROTOCOL: &str = "2025-06-18";
+const KEY: &str = "cubify";
+
+pub const TOOLS: &[(&str, &str)] = &[
+    ("cubify", "Run any Cubify command: arguments = the command object, e.g. {\"cmd\": \"camera\", \"yaw\": 30}"),
+    ("hello", "Check Cubify is running; its version and link folder"),
+    ("open", "Open files or stage folders: {paths: [...]}"),
+    ("close_all", "Close everything"),
+    ("camera", "Set the camera: {target, yaw, pitch (degrees), distance} or {eye, look_at}"),
+    ("frame", "Point the camera at everything shown, or {model}"),
+    ("set", "View settings: {ambient, shade, background}"),
+    ("visible", "Show or hide models: {model, on}"),
+    ("highlight", "Glow a model / material / shape: {model, material | shape, color}"),
+    ("highlight_clear", "Remove every highlight"),
+    ("snapshot", "One picture of the view {width, height, tags: [{pos, text}]} + a text report; the picture is returned as an image"),
+    ("sheet", "One contact sheet of several views {views: [camera + label], cols, width, height}; returned as an image"),
+    ("pick", "What is under pixel {x, y} of the last snapshot: model, shape, material, triangle, world position"),
+    ("report", "The scene: models, bounds, triangles, materials {materials?}"),
+    ("measure", "Distance between two points {a, b}"),
+    ("tab", "Switch the editing tab: {name: View | Shape | Sculpt | UV | Paint | Project | Rig}"),
+    ("edit", "Start editing a model (every editing tab shares it): {model}, or {stop: true}"),
+    ("shape", "Shape tab: {select: All|None|Invert|Linked|Grow|Shrink, tool: Extrude|Inset|Subdivide|..., undo, redo}"),
+    ("uv", "UV tab: {op: Unwrap | Project from view | Mark seam | Clear seam | Seams from texture | Fit to square | ...}"),
+    ("paint", "Paint tab: {texture?, tool, color [r,g,b,a], opacity, radius + uv [[u,v]...] on the flat texture, or radius_3d + world [[x,y,z]...] on the surface, new_layer, picture}"),
+    ("sculpt", "Sculpt tab: {brush, world [[x,y,z]...] on the surface, radius, strength, invert, symmetry_x}"),
+    ("import", "Open a model from another program as a .bmd: {path (.obj .ply .gltf .glb .dae), scale? (game units per file unit), up_z?, fit? (height in game units), vanilla? (a game .bmd or archive: match position / angle / size to it; rigged models get its skeleton), vanilla_model? (which model in that archive)}. Keeps the skeleton and weights; the TP checklist runs on it"),
+    ("check", "The TP Modding Checklist on a shown model: {model}. Lists problems that break the game (DRW1 order, materials twice under a joint, indirect table, unbound textures, cut-outs without alpha test, flat shading, textures stored twice) and what saving would fix"),
+    ("help", "The Help drop-down for new users: {open: bool, page: guide | hotkeys | icons, guide_page: 1..}"),
+    ("stand", "Stand an actor in the scene and lock it for editing: {model, at [x,y,z], yaw (deg), actor_camera: bool, big_view: bool, off: true}"),
+    ("rig", "Rig tab: {auto, picked_only, import_skeleton: path, pose {joint, rot [deg]}, clear_pose, link_whole, link_autorig, joint}"),
+    ("project", "Lay a picture onto the model as the camera sees it: {model?, picture (path), center [x,y] 0..1 of the view, size (part of view height), angle, aspect, opacity, flip_x, flip_y, max_angle, fade, padding, only_picked, protect_picked, stamp: true to stamp, width/height = the snapshot size used to line it up}. Each stamp becomes its own paint layer"),
+    ("env", "Time, weather, room and lighting switches"),
+    ("anim", "Animations: list, play, pause, frame"),
+    ("place", "Stage placements: list, edit, add, delete"),
+    ("export", "Export models {path, model?} as OBJ / glTF / GLB / DAE / PLY / STL"),
+    ("save", "Save edited archives"),
+    ("log", "Cubify's recent messages"),
+    ("build_help", "The model builder's commands"),
+];
+
+pub fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+pub fn serve() {
+    let link_dir = crate::link::folder();
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    let mut n = 0u64;
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => handle(&msg, &mut |cmd| {
+                n += 1;
+                call_cubify(&link_dir, &format!("mcp_{}_{:06}", std::process::id(), n), cmd)
+            }),
+            Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } })),
+        };
+        if let Some(r) = reply {
+            let _ = writeln!(out, "{}", r);
+            let _ = out.flush();
+        }
+    }
+}
+
+pub fn handle(msg: &Value, run: &mut dyn FnMut(&Value) -> Result<(Value, Vec<PathBuf>), String>) -> Option<Value> {
+    let id = msg.get("id").cloned();
+    let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let id = id?;
+    let ok = |result: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    let fail = |code: i64, message: String| Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
+    match method {
+        "initialize" => {
+            let asked = msg.pointer("/params/protocolVersion").and_then(|v| v.as_str()).unwrap_or(PROTOCOL);
+            ok(json!({
+                "protocolVersion": asked,
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": { "name": KEY, "title": "Cubify", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Cubify is a 3D viewer and modeller for game models. Start with `hello`, then `report`. `snapshot` returns a picture of the view; `pick` tells you what is under a pixel of it."
+            }))
+        }
+        "ping" => ok(json!({})),
+        "tools/list" => ok(json!({ "tools": TOOLS.iter().map(|(name, desc)| json!({
+            "name": name,
+            "description": desc,
+            "inputSchema": { "type": "object", "additionalProperties": true }
+        })).collect::<Vec<_>>() })),
+        "tools/call" => {
+            let name = msg.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("");
+            let mut args = msg.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
+            if !args.is_object() {
+                args = json!({});
+            }
+            if name != "cubify" {
+                if !TOOLS.iter().any(|(t, _)| *t == name) && !name.starts_with("build_") {
+                    return fail(-32602, format!("unknown tool: {name}"));
+                }
+                args["cmd"] = json!(name);
+            }
+            match run(&args) {
+                Ok((answer, images)) => {
+                    let mut content = vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&answer).unwrap_or_default() })];
+                    for p in images {
+                        if let Ok(bytes) = std::fs::read(&p) {
+                            content.push(json!({ "type": "image", "data": base64(&bytes), "mimeType": "image/png" }));
+                        }
+                    }
+                    let is_error = answer.get("ok").and_then(|v| v.as_bool()) == Some(false);
+                    ok(json!({ "content": content, "isError": is_error }))
+                }
+                Err(e) => ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+            }
+        }
+        _ => fail(-32601, format!("method not found: {method}")),
+    }
+}
+
+fn call_cubify(dir: &Path, id: &str, cmd: &Value) -> Result<(Value, Vec<PathBuf>), String> {
+    let (inbox, outbox) = (dir.join("in"), dir.join("out"));
+    std::fs::create_dir_all(&inbox).map_err(|e| e.to_string())?;
+    let answer = outbox.join(format!("{id}.json"));
+    let tmp = inbox.join(format!("{id}.tmp"));
+    std::fs::write(&tmp, serde_json::to_string(cmd).unwrap_or_default()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, inbox.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let mut launched = false;
+    let limit = Duration::from_secs(cmd.get("timeout").and_then(|t| t.as_u64()).unwrap_or(120).clamp(5, 900));
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&answer) {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                let images = v
+                    .get("images")
+                    .and_then(|i| i.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str()).map(|n| outbox.join(n)).collect())
+                    .unwrap_or_default();
+                return Ok((v, images));
+            }
+        }
+        if !launched && start.elapsed() > Duration::from_secs(3) && inbox.join(format!("{id}.json")).exists() {
+            launched = true;
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).spawn();
+            }
+        }
+        if start.elapsed() > limit {
+            let _ = std::fs::remove_file(inbox.join(format!("{id}.json")));
+            return Err("Cubify didn't answer in time (is it open? it should start by itself)".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default()
+}
+
+fn targets() -> Vec<(&'static str, PathBuf, Kind)> {
+    let mut v = Vec::new();
+    let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"));
+    if codex_home.is_dir() {
+        v.push(("Codex", codex_home.join("config.toml"), Kind::CodexToml));
+    }
+    let claude_dir = if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming")).join("Claude")
+    } else if cfg!(target_os = "macos") {
+        home().join("Library").join("Application Support").join("Claude")
+    } else {
+        home().join(".config").join("Claude")
+    };
+    if claude_dir.is_dir() {
+        v.push(("Claude desktop app", claude_dir.join("claude_desktop_config.json"), Kind::ClaudeJson));
+    }
+    let claude_code = home().join(".claude.json");
+    if claude_code.is_file() {
+        v.push(("Claude Code", claude_code, Kind::ClaudeJson));
+    }
+    v
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    CodexToml,
+    ClaudeJson,
+}
+
+pub fn codex_add(text: &str, exe: &str) -> Result<String, String> {
+    if exe.contains('\'') {
+        return Err("Cubify's path contains a ' which Codex's settings file can't hold here".into());
+    }
+    let mut out = codex_remove(text);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&format!("[mcp_servers.{KEY}]\ncommand = '{exe}'\nargs = ['--mcp']\n"));
+    Ok(out)
+}
+
+pub fn codex_remove(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            let name = t.trim_start_matches('[').trim_end_matches(']').trim();
+            skipping = name == format!("mcp_servers.{KEY}") || name.starts_with(&format!("mcp_servers.{KEY}."));
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    let mut s = out.join("\n");
+    while s.ends_with("\n\n") {
+        s.pop();
+    }
+    if !s.is_empty() && !s.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
+pub fn codex_has(text: &str) -> bool {
+    text.lines().any(|l| l.trim().trim_start_matches('[').trim_end_matches(']').trim() == format!("mcp_servers.{KEY}"))
+}
+
+pub fn claude_add(text: &str, exe: &str) -> Result<String, String> {
+    let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| format!("its settings file isn't valid JSON ({e}); left alone"))? };
+    let o = v.as_object_mut().ok_or("its settings file isn't a JSON object; left alone")?;
+    let servers = o.entry("mcpServers").or_insert_with(|| json!({}));
+    let s = servers.as_object_mut().ok_or("its mcpServers isn't a JSON object; left alone")?;
+    s.insert(KEY.into(), json!({ "command": exe, "args": ["--mcp"] }));
+    serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
+}
+
+pub fn claude_remove(text: &str) -> Result<String, String> {
+    let mut v: Value = serde_json::from_str(text).map_err(|e| format!("its settings file isn't valid JSON ({e}); left alone"))?;
+    if let Some(s) = v.get_mut("mcpServers").and_then(|s| s.as_object_mut()) {
+        s.remove(KEY);
+    }
+    serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
+}
+
+pub fn claude_has(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).ok().and_then(|v| v.get("mcpServers").and_then(|s| s.get(KEY)).cloned()).is_some()
+}
+
+pub fn setup(action: &str) -> Value {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let found = targets();
+    if found.is_empty() {
+        return json!({ "ok": false, "apps": [], "note": "No Codex, Claude desktop app or Claude Code settings were found on this PC." });
+    }
+    let mut apps = Vec::new();
+    for (name, file, kind) in found {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let has = match kind {
+            Kind::CodexToml => codex_has(&text),
+            Kind::ClaudeJson => claude_has(&text),
+        };
+        let result: Result<&str, String> = match action {
+            "status" => Ok(if has { "connected" } else { "not connected" }),
+            "install" | "remove" => {
+                let new = match (action, kind) {
+                    ("install", Kind::CodexToml) => codex_add(&text, &exe),
+                    ("install", Kind::ClaudeJson) => claude_add(&text, &exe),
+                    (_, Kind::CodexToml) => Ok(codex_remove(&text)),
+                    (_, Kind::ClaudeJson) => {
+                        if text.trim().is_empty() {
+                            Ok(String::new())
+                        } else {
+                            claude_remove(&text)
+                        }
+                    }
+                };
+                new.and_then(|new| {
+                    if new == text {
+                        return Ok(if action == "install" { "already connected" } else { "wasn't connected" });
+                    }
+                    if file.exists() {
+                        let bak = file.with_extension(format!("{}.cubify-backup", file.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default()));
+                        std::fs::copy(&file, &bak).map_err(|e| format!("couldn't back up its settings: {e}"))?;
+                    }
+                    if let Some(d) = file.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                    }
+                    std::fs::write(&file, new).map_err(|e| format!("couldn't write its settings: {e}"))?;
+                    Ok(if action == "install" { "connected - restart it once" } else { "removed - restart it once" })
+                })
+            }
+            _ => Err("use: mcp install | mcp remove | mcp status".into()),
+        };
+        apps.push(match result {
+            Ok(s) => json!({ "app": name, "file": file.display().to_string(), "result": s }),
+            Err(e) => json!({ "app": name, "file": file.display().to_string(), "error": e }),
+        });
+    }
+    json!({ "ok": true, "exe": exe, "apps": apps })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_known_values() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn codex_toml_add_replace_remove() {
+        let start = "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"x\"\n";
+        let a = codex_add(start, "C:\\Cubify\\cubify.exe").unwrap();
+        assert!(codex_has(&a));
+        assert!(a.contains("[mcp_servers.other]") && a.contains("model = \"gpt-5\""));
+        assert!(a.contains("command = 'C:\\Cubify\\cubify.exe'"));
+        let b = codex_add(&a, "/new/cubify").unwrap();
+        assert_eq!(b.matches("[mcp_servers.cubify]").count(), 1);
+        assert!(b.contains("/new/cubify") && !b.contains("C:\\Cubify"));
+        let c = codex_remove(&b);
+        assert!(!codex_has(&c));
+        assert!(c.contains("[mcp_servers.other]") && c.contains("model = \"gpt-5\""));
+        assert!(codex_add("", "x'y").is_err());
+    }
+
+    #[test]
+    fn claude_json_add_remove_keeps_the_rest() {
+        let start = r#"{"theme": "dark", "mcpServers": {"other": {"command": "x"}}}"#;
+        let a = claude_add(start, "C:\\c\\cubify.exe").unwrap();
+        assert!(claude_has(&a));
+        let v: Value = serde_json::from_str(&a).unwrap();
+        assert_eq!(v["theme"], "dark");
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert_eq!(v["mcpServers"]["cubify"]["args"][0], "--mcp");
+        let b = claude_remove(&a).unwrap();
+        assert!(!claude_has(&b));
+        assert!(claude_add("not json", "x").is_err());
+        assert!(claude_has(&claude_add("", "x").unwrap()));
+    }
+
+    #[test]
+    fn json_rpc_flow() {
+        let mut calls = Vec::new();
+        let mut run = |cmd: &Value| {
+            calls.push(cmd.clone());
+            Ok((json!({ "ok": true, "result": { "app": "cubify" }, "images": [] }), Vec::new()))
+        };
+        let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &mut run).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "cubify");
+        assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &mut run).is_none());
+        let list = handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), &mut run).unwrap();
+        assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "snapshot"));
+        let call = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "camera", "arguments": {"yaw": 30}}}), &mut run).unwrap();
+        assert_eq!(call["result"]["isError"], false);
+        let bad = handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "nope"}}), &mut run).unwrap();
+        assert!(bad.get("error").is_some());
+        let unknown = handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "x/y"}), &mut run).unwrap();
+        assert_eq!(unknown["error"]["code"], -32601);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["cmd"], "camera");
+        assert_eq!(calls[0]["yaw"], 30);
+    }
+}
