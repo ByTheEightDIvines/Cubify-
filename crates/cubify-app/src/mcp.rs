@@ -190,6 +190,21 @@ fn targets() -> Vec<(&'static str, PathBuf, Kind)> {
     if claude_dir.is_dir() {
         v.push(("Claude desktop app", claude_dir.join("claude_desktop_config.json"), Kind::ClaudeJson));
     }
+    if cfg!(target_os = "windows") {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local"));
+        if let Ok(rd) = std::fs::read_dir(local.join("Packages")) {
+            let mut pkgs: Vec<PathBuf> = rd
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("Claude_") && e.path().is_dir())
+                .map(|e| e.path())
+                .collect();
+            pkgs.sort();
+            for p in pkgs {
+                let dir = p.join("LocalCache").join("Roaming").join("Claude");
+                v.push(("Claude desktop app (Microsoft Store)", dir.join("claude_desktop_config.json"), Kind::ClaudeJson));
+            }
+        }
+    }
     let claude_code = home().join(".claude.json");
     if claude_code.is_file() {
         v.push(("Claude Code", claude_code, Kind::ClaudeJson));
