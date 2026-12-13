@@ -786,7 +786,19 @@ pub fn floating(models: &[(&Bmd, Vec<Tri>)], tolerance: f32) -> Vec<Floating> {
             models[mi].0.materials.get(t.material).is_none_or(is_cutout)
         }).count();
         let cut = cutn * 2 > g.len();
-        let small = g.len() < 400 && (hi[0] - lo[0]).max(hi[2] - lo[2]) < 1500.0;
+        // a small piece of flat ground (a patch that doesn't share corners with the rest) is still ground
+        let (mut up, mut tot) = (0.0f32, 0.0f32);
+        for &i in &g {
+            let t = &flat[i];
+            let n = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
+            let a = len(n);
+            tot += a;
+            if a > 1e-6 && n[1] / a > 0.6 {
+                up += a;
+            }
+        }
+        let flat_ground = tot > 0.0 && up >= 0.7 * tot;
+        let small = g.len() < 400 && (hi[0] - lo[0]).max(hi[2] - lo[2]) < 1500.0 && !flat_ground;
         if !cut && !small {
             for &i in &g {
                 let (mi, tt) = all[i];
