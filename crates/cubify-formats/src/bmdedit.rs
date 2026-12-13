@@ -319,8 +319,17 @@ fn norm_weights(ws: &[(u16, f32)]) -> Vec<(u16, f32)> {
 }
 
 pub fn write(original: &[u8], b: &Bmd, e: &EditModel) -> Result<Vec<u8>, FormatError> {
-    if e.shapes.len() != b.shapes.len() {
-        return err(format!("the edit has {} shapes but the model has {} (INF1 names every shape)", e.shapes.len(), b.shapes.len()));
+    write_adding(original, b, e, &[])
+}
+
+/// Like `write`, but the edit's last `added.len()` shapes are new: each is drawn with the material number given in
+/// `added` (the material must already be in MAT3) and gets its own node in the scene graph, under the first joint.
+pub fn write_adding(original: &[u8], b: &Bmd, e: &EditModel, added: &[u16]) -> Result<Vec<u8>, FormatError> {
+    if e.shapes.len() != b.shapes.len() + added.len() {
+        return err(format!("the edit has {} shapes but the model has {} (INF1 names every shape)", e.shapes.len(), b.shapes.len() + added.len()));
+    }
+    if let Some(&m) = added.iter().find(|&&m| m as usize >= b.materials.len()) {
+        return err(format!("material {m} isn't in the model (it has {})", b.materials.len()));
     }
     let nj = b.joints.len();
     for (si, s) in e.shapes.iter().enumerate() {
@@ -738,6 +747,9 @@ pub fn write(original: &[u8], b: &Bmd, e: &EditModel) -> Result<Vec<u8>, FormatE
     let inf_o = sec(b"INF1")?;
     let inf_size = u32_at(original, inf_o + 4)? as usize;
     let mut inf1 = original.get(inf_o..inf_o + inf_size).ok_or_else(|| FormatError("INF1 runs past the end".into()))?.to_vec();
+    if !added.is_empty() {
+        inf1 = inf1_with_shapes(&inf1, b.shapes.len(), added)?;
+    }
     inf1[0x0C..0x10].copy_from_slice(&packets_total.to_be_bytes());
     inf1[0x10..0x14].copy_from_slice(&(pos.vals.len() as u32).to_be_bytes());
 
@@ -761,6 +773,45 @@ pub fn write(original: &[u8], b: &Bmd, e: &EditModel) -> Result<Vec<u8>, FormatE
     out.put_u32(8, total);
     out.put_u32(12, b.sections.len() as u32);
     Ok(out.b)
+}
+
+/// The scene graph with new material + shape nodes put in as the first children of the first joint.
+fn inf1_with_shapes(inf1: &[u8], first_shape: usize, added: &[u16]) -> Result<Vec<u8>, FormatError> {
+    let h = u32_at(inf1, 0x14)? as usize;
+    let mut nodes: Vec<(u16, u16)> = Vec::new();
+    let mut p = h;
+    loop {
+        let t = crate::bytes::u16_at(inf1, p)?;
+        let i = crate::bytes::u16_at(inf1, p + 2)?;
+        nodes.push((t, i));
+        p += 4;
+        if t == 0 {
+            break;
+        }
+        if nodes.len() > 1_000_000 {
+            return err("INF1 has no end");
+        }
+    }
+    let joint = nodes.iter().position(|n| n.0 == 0x10).ok_or_else(|| FormatError("INF1 has no joint".into()))?;
+    if nodes.get(joint + 1).map(|n| n.0) != Some(0x01) {
+        return err("INF1: the first joint has no children to sit beside");
+    }
+    let mut extra = Vec::new();
+    for (k, &m) in added.iter().enumerate() {
+        extra.extend_from_slice(&[(0x11, m), (0x01, 0), (0x12, (first_shape + k) as u16), (0x02, 0)]);
+    }
+    nodes.splice(joint + 2..joint + 2, extra);
+    let mut out = inf1[..h].to_vec();
+    for (t, i) in nodes {
+        out.extend_from_slice(&t.to_be_bytes());
+        out.extend_from_slice(&i.to_be_bytes());
+    }
+    while out.len() % 32 != 0 {
+        out.push(0);
+    }
+    let n = out.len() as u32;
+    out[4..8].copy_from_slice(&n.to_be_bytes());
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -44,6 +44,15 @@ pub const TOOLS: &[(&str, &str)] = &[
     ("save", "Save edited archives"),
     ("log", "Cubify's recent messages"),
     ("build_help", "The model builder's commands"),
+    ("material_import", "Copy a material, exactly as the game set it up, with its textures, from another model into a shown one: {model, from (shown model, .bmd, .arc or .arc:inner path), material, name?}"),
+    ("piece_cut", "Cut a tree / bush / fern bunch out of a model as a reusable piece: {model (shown or file), at [x,y,z] on it, name, materials?, link? (30), whole_tree? (true: its loose leaves too), save? (.json path)}"),
+    ("piece_save", "Save a piece to a file: {name, path (.json)}"),
+    ("piece_load", "Load a piece from a file: {path}"),
+    ("piece_list", "The pieces you have"),
+    ("scatter", "Place copies of a piece on the ground, every base corner on the ground, spots that would hang skipped: {model (copies go in), piece, points [[x,z]..] or area [[x,z]..] + spacing, count?, clump? [min,max,spread], yaw? [a,b], scale? [a,b], sink? (10), max_drop? (120), min_height?, max_height?, avoid? [[x,z,r]..], seed?, ground? [models], dry_run?}"),
+    ("edge", "Along a ledge edge: a standing strip {model, path [[x,z]..], from, material, height? (1300), repeat? (3200), v? [top,bottom], sink? (60)} or pieces facing out over the drop {model, path, piece, spacing? (420), out? (60), scale?}"),
+    ("float_check", "The no-floating check: lists and marks in red everything not touching the ground (trees judged by their trunk, ivy by its top): {models?, tolerance? (60), mark? (true), limit?}"),
+    ("shadow_bake", "Bake soft shadow into a model's vertex colours (nooks, wall feet, under overhangs): {model, distance? (800), rays? (16), strength? (0.45), materials?, blockers? [other shown models that cast shade]}"),
 ];
 
 pub fn base64(data: &[u8]) -> String {

@@ -771,6 +771,12 @@ impl Viewport {
             }
         }
         let x = &env.extras;
+        for f in &x.trace {
+            out.push(crate::marks::Mark { mtx: crate::place::yaw_mtx(*f, 0, Some(1.5)), col: [1.0, 0.85, 0.1, 1.0] });
+        }
+        for f in &x.flags {
+            out.push(crate::marks::Mark { mtx: crate::place::yaw_mtx(*f, 0, Some(2.0)), col: [1.0, 0.1, 0.1, 1.0] });
+        }
         if x.light_check && !x.lights.is_empty() {
             let ge = x.game_cam.unwrap_or_else(|| look.camera.eye());
             let on = crate::place::wall_light_picks(x, ge);

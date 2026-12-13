@@ -281,6 +281,10 @@ pub struct Extras {
     pub light_check: bool,
     pub wall_slots: usize,
     pub game_cam: Option<[f32; 3]>,
+    /// Red markers left by the no-floating check.
+    pub flags: Vec<[f32; 3]>,
+    /// Yellow markers: the corners or ledge points being clicked in the Scenery section.
+    pub trace: Vec<[f32; 3]>,
 }
 
 #[derive(Clone, Debug)]

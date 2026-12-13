@@ -7,6 +7,7 @@ mod painttab;
 mod projtab;
 mod sculpttab;
 mod rigtab;
+mod scenery;
 mod linkrig;
 mod stand;
 mod theme;
@@ -113,6 +114,8 @@ struct App {
     numpad: numpad::Numpad,
     help: help::HelpState,
     imports: Vec<importer::Imported>,
+    pieces: Vec<cubify_formats::scenery::Piece>,
+    scen: scenery::ScenUi,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -600,6 +603,7 @@ impl eframe::App for App {
         if let Some(rs) = frame.wgpu_render_state() {
             self.flush(rs);
             shape::refresh(self, rs);
+            scenery::run_pending(self, rs);
             if let Some(mut link) = self.link.take() {
                 if let Some(cmd) = link.poll() {
                     let answer = commands::run(self, rs, &link, &cmd);
@@ -817,7 +821,9 @@ impl eframe::App for App {
             if let Some(pos) = response.interact_pointer_pos().filter(|_| !shape_tab && !stand_click) {
                 if response.double_clicked() || response.clicked_by(egui::PointerButton::Primary) {
                     let q = pos - rect.min;
-                    gui::click(self, q.x, q.y, rect.width(), rect.height(), response.double_clicked());
+                    if response.double_clicked() || !scenery::click(self, q.x, q.y, rect.width(), rect.height()) {
+                        gui::click(self, q.x, q.y, rect.width(), rect.height(), response.double_clicked());
+                    }
                 }
             }
             if !shape_tab && !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
