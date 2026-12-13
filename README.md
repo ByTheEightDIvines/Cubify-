@@ -42,7 +42,7 @@ from other programs, puts them where the game expects them, and packs everything
 
 **Work with an AI assistant (optional)**
 - `cubify --mcp` is an MCP server, so AI apps can look at the view, pick things, edit, sculpt, paint and save
-- Open the console with Ctrl+Shift+F12 and type `mcp install` to connect Codex or the Claude apps on your computer
+- Open the console with Ctrl+Shift+F12 and type `mcp install` to connect Codex or the Claude apps on your computer. If it can't find the Claude app's settings file, click Edit config under Local MCP servers in the Claude app's settings and type `mcp install "<that file's path>"`
 
 ## Controls
 

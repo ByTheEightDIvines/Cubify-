@@ -280,11 +280,24 @@ pub fn claude_has(text: &str) -> bool {
     serde_json::from_str::<Value>(text).ok().and_then(|v| v.get("mcpServers").and_then(|s| s.get(KEY)).cloned()).is_some()
 }
 
-pub fn setup(action: &str) -> Value {
+pub const ASK: &str = "Couldn't find the Claude desktop app's settings file on this PC. In the Claude app's settings, find Local MCP servers and click Edit config. Copy the path of the file it opens, then type: mcp install \"<that path>\"";
+
+pub fn setup(action: &str, path: Option<&str>) -> Value {
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-    let found = targets();
+    let found = match path {
+        Some(p) => {
+            let f = PathBuf::from(p.trim());
+            if f.is_dir() || !f.parent().map(|d| d.is_dir()).unwrap_or(false) {
+                return json!({ "ok": false, "apps": [], "note": format!("{} isn't a settings file in a folder that exists. {}", f.display(), ASK) });
+            }
+            let kind = if f.extension().map(|e| e.eq_ignore_ascii_case("toml")).unwrap_or(false) { Kind::CodexToml } else { Kind::ClaudeJson };
+            vec![(if kind == Kind::CodexToml { "Codex" } else { "Claude desktop app" }, f, kind)]
+        }
+        None => targets(),
+    };
+    let desktop_found = found.iter().any(|(n, _, _)| *n == "Claude desktop app");
     if found.is_empty() {
-        return json!({ "ok": false, "apps": [], "note": "No Codex, Claude desktop app or Claude Code settings were found on this PC." });
+        return json!({ "ok": false, "apps": [], "note": ASK });
     }
     let mut apps = Vec::new();
     for (name, file, kind) in found {
@@ -330,7 +343,11 @@ pub fn setup(action: &str) -> Value {
             Err(e) => json!({ "app": name, "file": file.display().to_string(), "error": e }),
         });
     }
-    json!({ "ok": true, "exe": exe, "apps": apps })
+    if desktop_found {
+        json!({ "ok": true, "exe": exe, "apps": apps })
+    } else {
+        json!({ "ok": true, "exe": exe, "apps": apps, "note": ASK })
+    }
 }
 
 #[cfg(test)]

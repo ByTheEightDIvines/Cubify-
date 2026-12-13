@@ -82,6 +82,9 @@ pub fn parse(line: &str) -> Result<Value, String> {
             }
             "mcp" => {
                 o.insert("action".into(), args[0].clone());
+                if let Some(p) = args.get(1) {
+                    o.insert("path".into(), p.clone());
+                }
             }
             _ => {
                 o.insert("args".into(), Value::Array(args));
@@ -221,6 +224,7 @@ impl Console {
                     s.push_str(&format!("  {name:<16} {desc}\n"));
                 }
                 s.push_str("  mcp install      Add Cubify to Codex / the Claude apps on this PC (restart them once)\n");
+                s.push_str("  mcp install \"<file>\"  Use this Claude settings file (from Edit config) if it isn't found\n");
                 s.push_str("  mcp remove       Take it out again\n");
                 s.push_str("  mcp status       Which AI apps are connected\n");
                 s.push_str("  gpt <job>        Have Codex paint the model: it snapshots, makes the picture and stamps it\n");
@@ -235,7 +239,8 @@ impl Console {
         match parse(line) {
             Ok(v) if v.get("cmd").and_then(|c| c.as_str()) == Some("mcp") => {
                 let action = v.get("action").and_then(|a| a.as_str()).unwrap_or("status").to_string();
-                let r = crate::mcp::setup(&action);
+                let path = v.get("path").and_then(|p| p.as_str()).map(|p| p.to_string());
+                let r = crate::mcp::setup(&action, path.as_deref());
                 self.print(r.get("ok").and_then(|o| o.as_bool()).unwrap_or(false), serde_json::to_string_pretty(&r).unwrap_or_default());
             }
             Ok(v) => self.pending = Some(v),

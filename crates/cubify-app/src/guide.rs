@@ -342,6 +342,7 @@ pub const PAGES: &[Page] = &[
                 "Type mcp install to connect Codex or the Claude apps on your computer, then restart them once.",
                 "Ask the assistant to work in Cubify.",
             ]),
+            Text("If it says it can't find the Claude app's settings, open the Claude app's settings, find Local MCP servers and click Edit config. Copy that file's path and type mcp install followed by the path in quotes."),
             Text("Type help in the console for every command. mcp status shows what's connected and mcp remove takes it out again."),
         ],
     },
