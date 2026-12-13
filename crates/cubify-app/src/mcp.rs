@@ -111,6 +111,18 @@ pub fn handle(msg: &Value, run: &mut dyn FnMut(&Value) -> Result<(Value, Vec<Pat
             if !args.is_object() {
                 args = json!({});
             }
+            if let Some(o) = args.as_object_mut() {
+                for v in o.values_mut() {
+                    if let Value::String(t) = v {
+                        let t = t.trim();
+                        if t.starts_with(['[', '{']) || t == "true" || t == "false" || t.parse::<f64>().is_ok() {
+                            if let Ok(p) = serde_json::from_str::<Value>(t) {
+                                *v = p;
+                            }
+                        }
+                    }
+                }
+            }
             if name != "cubify" {
                 if !TOOLS.iter().any(|(t, _)| *t == name) && !name.starts_with("build_") {
                     return fail(-32602, format!("unknown tool: {name}"));
@@ -412,8 +424,13 @@ mod tests {
         assert!(bad.get("error").is_some());
         let unknown = handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "x/y"}), &mut run).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
-        assert_eq!(calls.len(), 1);
+        handle(&json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "camera", "arguments": {"yaw": "30", "eye": "[1, 2, 3]", "model": "al.bmd", "paths": "C:\\a b\\c"}}}), &mut run).unwrap();
+        assert_eq!(calls.len(), 2);
         assert_eq!(calls[0]["cmd"], "camera");
         assert_eq!(calls[0]["yaw"], 30);
+        assert_eq!(calls[1]["yaw"], 30);
+        assert_eq!(calls[1]["eye"], json!([1, 2, 3]));
+        assert_eq!(calls[1]["model"], "al.bmd");
+        assert_eq!(calls[1]["paths"], "C:\\a b\\c");
     }
 }
