@@ -37,7 +37,8 @@ impl Default for CreateState {
 }
 
 fn f3(v: V3) -> String {
-    format!("{:.1}, {:.1}, {:.1}", v[0], v[1], v[2])
+    let z = |x: f32| if x.abs() < 0.05 { 0.0 } else { x };
+    format!("{:.1}, {:.1}, {:.1}", z(v[0]), z(v[1]), z(v[2]))
 }
 
 // ---- New model ----
@@ -277,7 +278,8 @@ pub fn overlay(app: &mut App, ui: &egui::Ui, rect: egui::Rect, mouse: Option<Pos
             let q = m - rect.min;
             let (o, d) = app.camera.ray(q.x, q.y, rect.width(), rect.height());
             if let Some(w) = floor_under(app, o, d) {
-                lines.push(format!("Mouse on grid  X {:.1}  Z {:.1}", w[0], w[2]));
+                let z = |x: f32| if x.abs() < 0.05 { 0.0 } else { x };
+                lines.push(format!("Mouse on grid  X {:.1}  Z {:.1}", z(w[0]), z(w[2])));
             }
         }
         lines.push(format!("3D cursor  {}", f3(app.create.cursor)));
