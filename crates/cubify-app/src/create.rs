@@ -331,6 +331,12 @@ pub fn overlay(app: &mut App, ui: &egui::Ui, rect: egui::Rect, mouse: Option<Pos
 // ---- panels ----
 
 fn xyz(ui: &mut egui::Ui, v: &mut V3) -> bool {
+    // no "-0" in the boxes
+    for x in v.iter_mut() {
+        if x.abs() < 0.005 {
+            *x = 0.0;
+        }
+    }
     let mut ch = false;
     for (k, (lab, col)) in [("X", X_COL), ("Y", Y_COL), ("Z", Z_COL)].iter().enumerate() {
         ui.colored_label(*col, *lab);
@@ -481,7 +487,7 @@ pub fn grid_lines(cam: &crate::camera::Camera) -> Vec<(V3, V3, [f32; 4])> {
     let (lo_x, hi_x) = ((cx - n) as f32 * step, (cx + n) as f32 * step);
     let (lo_z, hi_z) = ((cz - n) as f32 * step, (cz + n) as f32 * step);
     let mut out = Vec::new();
-    let col = |i: i32| -> [f32; 4] { if i % 10 == 0 { [0.62, 0.62, 0.66, 0.55] } else { [0.5, 0.5, 0.55, 0.28] } };
+    let col = |i: i32| -> [f32; 4] { if i % 10 == 0 { [0.72, 0.72, 0.76, 0.85] } else { [0.6, 0.6, 0.65, 0.55] } };
     for i in -n..=n {
         let x = (cx + i) as f32 * step;
         let z = (cz + i) as f32 * step;

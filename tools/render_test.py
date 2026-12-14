@@ -131,6 +131,25 @@ try:
             req["fit"] = 163
         r = step("import_" + ext, req, picture=(ext == "glb"))
         print("     import:", json.dumps(r.get("result")), flush=True)
+    # building from nothing, as an AI assistant would
+    step("new_model", {"cmd": "new_model", "name": "built"})
+    step("build_view", {"cmd": "camera", "target": [0, 40, 0], "yaw": 35, "pitch": 25, "distance": 420})
+    step("build_cube", {"cmd": "add_mesh", "kind": "cube", "size": 60, "at": [0, 30, 0]})
+    step("build_cylinder", {"cmd": "add_mesh", "kind": "cylinder", "size": 40, "segments": 16, "at": [90, 20, 0]})
+    step("build_torus", {"cmd": "add_mesh", "kind": "torus", "size": 70, "segments": 24, "at": [-90, 10, 0]})
+    step("build_none", {"cmd": "shape", "select": "None"}, picture=False)
+    for q in [[0, 90, -40], [60, 90, -40], [30, 140, -40]]:
+        step("build_point", {"cmd": "add_point", "at": q}, picture=False)
+    r = step("build_fill", {"cmd": "shape", "tool": "Fill"})
+    print("     fill:", json.dumps(r.get("result", {}).get("message")), flush=True)
+    step("build_cursor", {"cmd": "cursor", "set": [0, 0, 80]})
+    step("build_sphere_at_cursor", {"cmd": "add_mesh", "kind": "uv_sphere", "size": 40, "segments": 16})
+    step("build_axis_top", {"cmd": "view_axis", "axis": "y"})
+    step("build_axis_front", {"cmd": "view_axis", "axis": "z"})
+    r = step("build_check", {"cmd": "check", "model": "built.bmd"}, picture=False)
+    print("     built:", json.dumps(r.get("result")), flush=True)
+    step("build_stop", {"cmd": "edit", "stop": True}, picture=False)
+    step("back_to_view_2", {"cmd": "tab", "name": "View"}, picture=False)
     r = step("import_match", {"cmd": "import", "path": os.path.join(out, "roundtrip.glb"), "fit": 50, "vanilla": model, "vanilla_model": name.split("/")[-1].split(":")[-1]}, picture=True)
     print("     match:", json.dumps(r.get("result", {}).get("matched")), flush=True)
 except SystemExit as e:

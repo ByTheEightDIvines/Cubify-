@@ -18,7 +18,7 @@ struct VOut { @builtin(position) p: vec4<f32>, @location(0) col: vec4<f32>, @loc
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
     let d = distance(i.w.xz, u.centre.xz) / u.centre.w;
     let fade = clamp(1.0 - d, 0.0, 1.0);
-    return vec4<f32>(i.col.rgb, i.col.a * fade * fade);
+    return vec4<f32>(i.col.rgb, i.col.a * fade);
 }
 "#;
 
