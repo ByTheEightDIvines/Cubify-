@@ -63,6 +63,15 @@ from other programs, puts them where the game expects them, and packs everything
   `bmwr`); each choice has its checks. Save a **material map** (material, texture and file numbers) for your actor
   code. Every check only warns: Help → **Checks & flags** lists them all
 
+**Build from nothing**
+- **New model** and Blender's **Add Mesh** menu (Shift+A): plane, cube, circle, UV sphere, cylinder, cone, torus,
+  added at the **3D cursor** (Shift+right-click places it)
+- **Points** (Ctrl+right-click) and **Fill** (F) to make faces; **Extrude** (E) works on faces, open edges (a new
+  strip) and points
+- A **floor grid**, a **navigation gizmo** (click an axis to look from that side), **world coordinates** in the
+  corner and an **Item** panel for exact positions
+- All of it from an AI assistant too: `new_model`, `add_mesh`, `add_point`, `cursor`, `view_axis`, `grid`
+
 **Ship it**
 - **Model checklist**: every `.bmd` Cubify saves is checked for problems that crash, freeze or break the game (draw matrix order, repeated materials, indirect textures, unbound texture slots, missing alpha tests, flat shading, backfaced normals, duplicate textures, bounding boxes) and fixed before it's written
 - **Dusklight mod builder**: what kind of mod you're making suggests a path for each file in the `.dusk`; change or

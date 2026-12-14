@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use cubify_formats::{bmd, bmdedit};
 use cubify_mesh::{self as mesh, tools, Falloff, History, Mesh, Proportional, SelMode, Transform, Xform, V3};
 use eframe::egui::{self, Color32, Pos2, Stroke};
@@ -107,6 +109,21 @@ pub fn begin(app: &mut App, model: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Starts editing a model that isn't in the view yet (a new one): it's shown at the next refresh.
+pub fn begin_bytes(app: &mut App, model: &str, original: Vec<u8>, empty: bool) -> Result<(), String> {
+    let bmd = bmd::read(&original, model).map_err(|e| e.to_string())?;
+    let template = bmdedit::EditModel::from_bmd(&bmd).map_err(|e| e.to_string())?;
+    let mut mesh = Mesh::from_edit(&template);
+    if empty {
+        // the template's one triangle only carries the material and the facing: start with nothing
+        Arc::make_mut(&mut mesh.tris).clear();
+        mesh.compact();
+    }
+    app.shape.msg = format!("New model {model}: add a mesh (Shift+A) or points (Ctrl+right-click)");
+    app.shape.session = Some(Session { model: model.to_string(), original, bmd, template, mesh, history: History::default(), revision: 1, shown: 0, archive: None, textures: Default::default() });
+    Ok(())
+}
+
 pub fn ship(bytes: Vec<u8>, original: Option<&[u8]>) -> Result<(Vec<u8>, String), String> {
     let (out, rep) = cubify_formats::check::failsafe(&bytes, original).map_err(|e| format!("the TP checklist couldn't read the model: {e}"))?;
     if !rep.is_clean() {
@@ -121,7 +138,14 @@ pub fn ship(bytes: Vec<u8>, original: Option<&[u8]>) -> Result<(Vec<u8>, String)
 
 impl Session {
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
-        let out = bmdedit::write(&self.original, &self.bmd, &self.mesh.to_edit(&self.template)).map_err(|e| e.to_string())?;
+        let mut edit = self.mesh.to_edit(&self.template);
+        // a model can't be written with no faces: keep one zero-size triangle so it stays in the view (and in Save)
+        if let Some(sh) = edit.shapes.first_mut().filter(|_| self.mesh.tris.is_empty()) {
+            let v = bmdedit::EditVertex { pos: [0.0; 3], nrm: [0.0, 1.0, 0.0], c0: [1.0; 4], c1: [1.0; 4], uv: [[0.0; 2]; 8], skin: bmdedit::Skin::Rigid(0) };
+            sh.verts = vec![v.clone(), v.clone(), v];
+            sh.tris = vec![[0, 1, 2]];
+        }
+        let out = bmdedit::write(&self.original, &self.bmd, &edit).map_err(|e| e.to_string())?;
         if self.textures.is_empty() {
             return Ok(out);
         }
@@ -374,8 +398,14 @@ fn keys(app: &mut App, ctx: &egui::Context, mouse: Pos2) {
     } else if k(Key::S) {
         start_drag(app, Kind::Scale, None, mouse, "Scale", false);
     } else if k(Key::E) {
+        let faces = app.shape.session.as_ref().is_some_and(|s| !s.mesh.selected_faces().is_empty());
         run_tool(app, "Extrude");
-        start_drag_along_normal(app, mouse);
+        if faces {
+            start_drag_along_normal(app, mouse);
+        } else {
+            // edges and points move freely, as Blender's do
+            start_drag(app, Kind::Move, None, mouse, "Extrude", false);
+        }
     } else if k(Key::I) && !ctrl {
         run_tool(app, "Inset");
     } else if ctrl && k(Key::I) {
@@ -391,6 +421,8 @@ fn keys(app: &mut App, ctx: &egui::Context, mouse: Pos2) {
         start_drag(app, Kind::Move, None, mouse, "Move", false);
     } else if k(Key::O) {
         app.shape.prop.on = !app.shape.prop.on;
+    } else if shift && k(Key::A) {
+        app.create.add_menu = Some(mouse);
     } else if alt && k(Key::A) {
         select_op(app, "None");
     } else if k(Key::A) {
@@ -846,7 +878,7 @@ pub fn run_tool(app: &mut App, name: &str) {
     let m = &mut s.mesh;
     let faces = m.selected_faces().len();
     let n_sel = m.selected_count();
-    let needs_faces = matches!(name, "Extrude" | "Inset" | "Subdivide" | "Flip" | "Duplicate" | "Delete faces");
+    let needs_faces = matches!(name, "Inset" | "Subdivide" | "Flip" | "Duplicate" | "Delete faces");
     if needs_faces && faces == 0 {
         app.shape.msg = format!("{name}: select faces first (all the points of a face)");
         return;
@@ -856,12 +888,19 @@ pub fn run_tool(app: &mut App, name: &str) {
         return;
     }
     let result = match name {
-        "Extrude" => format!("{} points extruded", tools::extrude_region(m).len()),
+        "Extrude" => {
+            let (what, n) = tools::extrude(m);
+            match what {
+                "faces" => format!("{n} points extruded"),
+                "edges" => format!("{n} points pulled out from the open edges as a new strip"),
+                _ => format!("{n} points copied: move them, then Fill (F) joins them into faces"),
+            }
+        }
         "Inset" => format!("{} points inset", tools::inset(m, inset)),
         "Subdivide" => format!("{} faces added", tools::subdivide(m)),
         "Merge at centre" => format!("{} points merged", tools::merge_at_center(m)),
         "Merge by distance" => format!("{} points merged", tools::merge_by_distance(m, merge)),
-        "Fill" => format!("{} faces made", tools::fill(m)),
+        "Fill" => format!("{} faces made", tools::fill_toward(m, None, Some(eye)).0),
         "Flip" => format!("{} faces turned round", tools::flip(m)),
         "Smooth" => format!("{} points smoothed", tools::smooth(m, smooth, 1)),
         "Flatten" => format!("{} points flattened", tools::flatten(m)),
@@ -942,9 +981,17 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         }
+        ui.add_space(6.0);
+        ui.label("Or start from nothing:");
+        if b(ui, "New model", "An empty model to build in: add meshes (Shift+A), points (Ctrl+right-click), extrude and fill") {
+            if let Err(e) = crate::create::new_model(app, None) {
+                app.shape.msg = e;
+            }
+        }
         if !app.shape.msg.is_empty() {
             ui.colored_label(th.text_dim, &app.shape.msg);
         }
+        crate::create::view_settings(app, ui);
         return;
     }
 
@@ -985,6 +1032,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     });
+    crate::create::panel(app, ui);
     theme::section(ui, &th, "Select", "How clicking picks, and quick ways to change the selection", true, |ui| {
         ui.horizontal_wrapped(|ui| {
             let mode = app.shape.session.as_ref().map(|s| s.mesh.mode).unwrap_or_default();
@@ -1065,7 +1113,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     theme::section(ui, &th, "Tools", "Change the mesh: extrude, inset, subdivide, merge, fill, delete…", true, |ui| {
         ui.horizontal_wrapped(|ui| {
             let mouse = ui.ctx().input(|i| i.pointer.hover_pos()).unwrap_or_default();
-            if bi(ui, Icon::Extrude, "Extrude", "Pull the selected faces out as a new part joined by walls (E); then move it") {
+            if bi(ui, Icon::Extrude, "Extrude", "Pull the selection out (E): faces as a new part joined by walls, open edges as a new strip of faces, points as copies to move and Fill; then move it") {
                 run_tool(app, "Extrude");
                 start_drag_along_normal(app, mouse);
             }

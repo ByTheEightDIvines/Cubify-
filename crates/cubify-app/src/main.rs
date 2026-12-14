@@ -27,6 +27,8 @@ mod dzexport;
 mod crashlog;
 mod replace;
 mod editor;
+mod create;
+mod grid;
 mod newarc;
 mod uictl;
 mod colview;
@@ -134,6 +136,7 @@ struct App {
     coledit: coledit::ColEdit,
     uictl: uictl::UiCtl,
     replace: replace::ReplaceUi,
+    create: create::CreateState,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -207,6 +210,7 @@ impl FrameEnv {
             fx_sky: if show_sky { self.fx_sky.clone() } else { Vec::new() },
             fx_world: if show_sky { self.fx_world.clone() } else { self.fx_world[..self.lens_at.min(self.fx_world.len())].to_vec() },
             btis,
+            grid: None,
         }
     }
 }
@@ -878,7 +882,8 @@ impl eframe::App for App {
             if swap {
                 self.camera = stand::to_model(&self.stand, &self.camera);
             }
-            if stand_click {
+            let used = !stand_click && create::view_input(self, ctx, rect, &response);
+            if stand_click || used {
             } else if rig_tab {
                 rigtab::view_input(self, ctx, rect, &response);
             } else if sculpt_tab {
@@ -904,7 +909,7 @@ impl eframe::App for App {
             if swap {
                 self.camera = stand::to_world(&self.stand, &self.camera);
             }
-            if let Some(pos) = response.interact_pointer_pos().filter(|_| !shape_tab && !stand_click) {
+            if let Some(pos) = response.interact_pointer_pos().filter(|_| !shape_tab && !stand_click && !used) {
                 if response.double_clicked() || response.clicked_by(egui::PointerButton::Primary) {
                     let q = pos - rect.min;
                     let (shift, ctrl) = ctx.input(|i| (i.modifiers.shift, i.modifiers.command));
@@ -918,7 +923,7 @@ impl eframe::App for App {
                 self.env.place_sel = None;
             }
             let d = response.drag_delta();
-            if shape_tab {
+            if shape_tab || used {
             } else if response.dragged_by(egui::PointerButton::Primary) {
                 self.camera.orbit(d.x, d.y);
             } else if response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) {
@@ -949,7 +954,8 @@ impl eframe::App for App {
                     let ppp = ctx.pixels_per_point();
                     let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
                     let fe = frame_env_full(&self.env, &self.cols, &mut self.wsim, Some(view), &self.camera, size);
-                    let look = fe.look(&self.env, &self.camera, !self.hide_sky, !self.no_bloom, &self.btis, self.player.cloud);
+                    let mut look = fe.look(&self.env, &self.camera, !self.hide_sky, !self.no_bloom, &self.btis, self.player.cloud);
+                    look.grid = (!self.create.hide_grid).then(|| create::grid_lines(&self.camera));
                     let id = view.render(rs, size, &look);
                     if let Some(path) = self.gui.shot.take() {
                         let px = view.render_image(rs, size, &look);
@@ -978,6 +984,7 @@ impl eframe::App for App {
                     if swap {
                         self.camera = stand::to_world(&self.stand, &self.camera);
                     }
+                    create::overlay(self, ui, rect, ctx.input(|i| i.pointer.hover_pos()));
                     if self.stand.armed {
                         ui.painter().text(rect.center_top() + egui::vec2(0.0, 40.0), egui::Align2::CENTER_TOP, "Click where the actor should stand", egui::FontId::proportional(16.0), egui::Color32::from_rgb(255, 230, 80));
                     }

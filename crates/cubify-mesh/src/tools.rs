@@ -423,13 +423,40 @@ pub fn fill_in(m: &mut Mesh, want_shape: Option<u32>) -> usize {
 
 /// Fill, also saying whether the outline was the hole's own edge (true) or points sorted round their middle.
 pub fn fill_report(m: &mut Mesh, want_shape: Option<u32>) -> (usize, bool) {
+    fill_toward(m, want_shape, None)
+}
+
+/// Fill; `eye` = where the camera is, so a face made only of new (loose) points faces it, as Blender's does.
+pub fn fill_toward(m: &mut Mesh, want_shape: Option<u32>, eye: Option<V3>) -> (usize, bool) {
     let s = m.selected();
     if s.len() < 3 {
         return (0, false);
     }
     let shape = want_shape.unwrap_or_else(|| m.tris.iter().find(|t| m.tri_points(t).iter().any(|p| s.contains(p))).map(|t| t.shape).unwrap_or(0));
     let centre = m.pivot();
-    let n = m.selection_normal();
+    let touches_faces = m.tris.iter().any(|t| m.tri_points(t).iter().any(|p| s.contains(p)));
+    let n = if touches_faces {
+        m.selection_normal()
+    } else {
+        // loose points: the plane they lie in (Newell over them round their middle), turned to face the camera
+        let mut best = [0.0f32; 3];
+        for i in 0..s.len() {
+            for j in i + 1..s.len() {
+                for k in j + 1..s.len() {
+                    let c = cross(sub(m.points[s[j] as usize], m.points[s[i] as usize]), sub(m.points[s[k] as usize], m.points[s[i] as usize]));
+                    if len(c) > len(best) {
+                        best = c;
+                    }
+                }
+            }
+        }
+        let mut n = if len(best) > 0.0 { norm(best) } else { [0.0, 1.0, 0.0] };
+        let toward = eye.map(|e| sub(e, centre)).unwrap_or([0.0, 1.0, 0.0]);
+        if dot(n, toward) < 0.0 {
+            n = scale(n, -1.0);
+        }
+        n
+    };
     let u = norm(if n[1].abs() < 0.9 { cross(n, [0.0, 1.0, 0.0]) } else { cross(n, [1.0, 0.0, 0.0]) });
     let v = cross(n, u);
     // the hole's own edge, walked in order (works for any outline, not only round ones); else by angle
@@ -470,7 +497,13 @@ pub fn fill_report(m: &mut Mesh, want_shape: Option<u32>) -> (usize, bool) {
         ring.reverse();
     }
     let mut new_tris = Vec::new();
-    let mk = |m: &mut Mesh, p: u32| m.corner_for(p, shape);
+    // a point with no corner yet (added on its own) gets a fresh one
+    let mk = |m: &mut Mesh, p: u32| {
+        m.corner_for(p, shape).or_else(|| {
+            Arc::make_mut(&mut m.corners).push(new_corner(shape, p, n, [0.0, 0.0]));
+            Some((m.corners.len() - 1) as u32)
+        })
+    };
     if ring.len() <= 4 {
         let c: Vec<u32> = ring.iter().filter_map(|&p| mk(m, p)).collect();
         if c.len() == 3 {
@@ -496,8 +529,12 @@ pub fn fill_report(m: &mut Mesh, want_shape: Option<u32>) -> (usize, bool) {
             new_tris.push(Tri { shape, c: [cc, a, b] });
         }
     }
-    if !decided && m.winding < 0.0 {
-        new_tris.iter_mut().for_each(|t| t.c.swap(1, 2));
+    if !decided {
+        // nothing round the hole to follow: face the way decided above (the camera, for loose points)
+        let facing: f32 = new_tris.iter().map(|t| dot(scale(m.tri_cross(t), m.winding), n)).sum();
+        if facing < 0.0 {
+            new_tris.iter_mut().for_each(|t| t.c.swap(1, 2));
+        }
     }
     let k = new_tris.len();
     Arc::make_mut(&mut m.tris).extend(new_tris);
@@ -1748,5 +1785,393 @@ mod stress {
                 }
             }
         }
+    }
+}
+
+// ---- building from nothing: points, edge / point extrude, primitives ----
+
+fn new_corner(shape: u32, point: u32, nrm: V3, uv: [f32; 2]) -> Corner {
+    let mut uvs = [[0.0f32; 2]; 8];
+    uvs[0] = uv;
+    Corner { shape, point, nrm, c0: [1.0; 4], c1: [1.0; 4], uv: uvs, skin: cubify_formats::bmdedit::Skin::Rigid(0) }
+}
+
+/// A new point at `p`, added to the selection (so a few clicks and Fill make a face). Cubify keeps faces only: a
+/// point that no face uses is dropped when the model is written.
+pub fn add_point_at(m: &mut Mesh, p: V3, extend: bool) -> u32 {
+    let k = m.add_point(p);
+    m.set_selection(&[k], extend);
+    k
+}
+
+/// The selected edges: both ends selected and a face runs along them (each once, as (a, b) in a face's order, with
+/// the corners and shape of that face).
+fn selected_edges(m: &Mesh) -> Vec<(u32, u32, u32, u32, u32)> {
+    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    let mut count: HashMap<(u32, u32), usize> = HashMap::new();
+    for t in m.tris.iter() {
+        let p = m.tri_points(t);
+        for k in 0..3 {
+            let (a, b) = (p[k], p[(k + 1) % 3]);
+            *count.entry(if a < b { (a, b) } else { (b, a) }).or_default() += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for t in m.tris.iter() {
+        let p = m.tri_points(t);
+        for k in 0..3 {
+            let (a, b) = (p[k], p[(k + 1) % 3]);
+            let key = if a < b { (a, b) } else { (b, a) };
+            if m.sel[a as usize] && m.sel[b as usize] && count[&key] == 1 && seen.insert(key) {
+                out.push((a, b, t.c[k], t.c[(k + 1) % 3], t.shape));
+            }
+        }
+    }
+    out
+}
+
+/// Pulls the selected open edges out as a strip of new faces (Blender's edge extrude); the new edge is selected,
+/// ready to move. Only open (border) edges: an edge inside the surface has nowhere to grow.
+pub fn extrude_edges(m: &mut Mesh) -> Vec<u32> {
+    let edges = selected_edges(m);
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let mut copy: HashMap<u32, u32> = HashMap::new();
+    let mut new_tris = Vec::new();
+    for (a, b, ca, cb, shape) in edges {
+        let na = *copy.entry(a).or_insert_with(|| m.add_point(m.points[a as usize]));
+        let nb = *copy.entry(b).or_insert_with(|| m.add_point(m.points[b as usize]));
+        let (ca2, cb2) = (m.clone_corner(ca, na), m.clone_corner(cb, nb));
+        let (ca1, cb1) = (m.clone_corner(ca, a), m.clone_corner(cb, b));
+        // the face runs a -> b along this edge, so the new strip runs b -> a: the surface keeps facing one way
+        new_tris.push(Tri { shape, c: [cb1, ca1, ca2] });
+        new_tris.push(Tri { shape, c: [cb1, ca2, cb2] });
+    }
+    Arc::make_mut(&mut m.tris).extend(new_tris);
+    let pts: Vec<u32> = copy.values().copied().collect();
+    m.set_selection(&pts, false);
+    m.mark_dirty(&pts);
+    pts
+}
+
+/// Copies the selected points as new loose points, selected, ready to move (connect them with Fill). Blender makes
+/// an edge here; Cubify keeps faces only.
+pub fn extrude_points(m: &mut Mesh) -> Vec<u32> {
+    let sel = m.selected();
+    let pts: Vec<u32> = sel.iter().map(|&p| m.add_point(m.points[p as usize])).collect();
+    m.set_selection(&pts, false);
+    pts
+}
+
+/// Extrude as Blender does by what's selected: faces, else open edges, else points.
+pub fn extrude(m: &mut Mesh) -> (&'static str, usize) {
+    if !m.selected_faces().is_empty() {
+        return ("faces", extrude_region(m).len());
+    }
+    let n = extrude_edges(m).len();
+    if n > 0 {
+        return ("edges", n);
+    }
+    ("points", extrude_points(m).len())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Primitive {
+    Plane,
+    Cube,
+    Circle,
+    UvSphere,
+    Cylinder,
+    Cone,
+    Torus,
+}
+
+impl Primitive {
+    pub const ALL: [Primitive; 7] = [Primitive::Plane, Primitive::Cube, Primitive::Circle, Primitive::UvSphere, Primitive::Cylinder, Primitive::Cone, Primitive::Torus];
+    pub fn name(self) -> &'static str {
+        match self {
+            Primitive::Plane => "Plane",
+            Primitive::Cube => "Cube",
+            Primitive::Circle => "Circle",
+            Primitive::UvSphere => "UV Sphere",
+            Primitive::Cylinder => "Cylinder",
+            Primitive::Cone => "Cone",
+            Primitive::Torus => "Torus",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Primitive> {
+        let k: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        Some(match k.as_str() {
+            "plane" => Primitive::Plane,
+            "cube" | "box" => Primitive::Cube,
+            "circle" | "disc" | "disk" => Primitive::Circle,
+            "uvsphere" | "sphere" => Primitive::UvSphere,
+            "cylinder" => Primitive::Cylinder,
+            "cone" => Primitive::Cone,
+            "torus" | "donut" | "ring" => Primitive::Torus,
+            _ => return None,
+        })
+    }
+}
+
+/// A primitive's points, faces (each facing out by the right-hand rule) and UVs, centred on the origin, Y up.
+/// `size` is its width (Blender's size 2 = 2 units); `seg` the segments round (circle, sphere, cylinder, cone, torus).
+pub fn primitive(kind: Primitive, size: f32, seg: usize) -> (Vec<V3>, Vec<[u32; 3]>, Vec<[f32; 2]>) {
+    let h = size / 2.0;
+    let seg = seg.clamp(3, 256);
+    let (mut p, mut t, mut uv): (Vec<V3>, Vec<[u32; 3]>, Vec<[f32; 2]>) = (Vec::new(), Vec::new(), Vec::new());
+    let quad = |t: &mut Vec<[u32; 3]>, a: u32, b: u32, c: u32, d: u32| {
+        t.push([a, b, c]);
+        t.push([a, c, d]);
+    };
+    use std::f32::consts::TAU;
+    match kind {
+        Primitive::Plane => {
+            p = vec![[-h, 0.0, h], [h, 0.0, h], [h, 0.0, -h], [-h, 0.0, -h]];
+            uv = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+            quad(&mut t, 0, 1, 2, 3);
+        }
+        Primitive::Cube => {
+            // each side its own four points so every side gets its own UVs and flat normals
+            let faces: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
+                ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+                ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+                ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+                ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            ];
+            for (n, u, v) in faces {
+                let b = p.len() as u32;
+                for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    p.push([0, 1, 2].map(|k| (n[k] + u[k] * su + v[k] * sv) * h));
+                    uv.push([(su + 1.0) / 2.0, (1.0 - sv) / 2.0]);
+                }
+                quad(&mut t, b, b + 1, b + 2, b + 3);
+            }
+        }
+        Primitive::Circle => {
+            p.push([0.0; 3]);
+            uv.push([0.5, 0.5]);
+            for i in 0..seg {
+                let a = i as f32 / seg as f32 * TAU;
+                p.push([h * a.cos(), 0.0, -h * a.sin()]);
+                uv.push([0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]);
+            }
+            for i in 0..seg as u32 {
+                t.push([0, 1 + i, 1 + (i + 1) % seg as u32]);
+            }
+        }
+        Primitive::UvSphere => {
+            let rings = (seg / 2).max(2);
+            for r in 0..=rings {
+                let th = r as f32 / rings as f32 * std::f32::consts::PI;
+                for i in 0..=seg {
+                    let a = i as f32 / seg as f32 * TAU;
+                    p.push([h * th.sin() * a.cos(), h * th.cos(), -h * th.sin() * a.sin()]);
+                    uv.push([i as f32 / seg as f32, r as f32 / rings as f32]);
+                }
+            }
+            let w = seg as u32 + 1;
+            for r in 0..rings as u32 {
+                for i in 0..seg as u32 {
+                    let (a, b, c, d) = (r * w + i, (r + 1) * w + i, (r + 1) * w + i + 1, r * w + i + 1);
+                    if r == 0 {
+                        t.push([a, b, c]);
+                    } else if r + 1 == rings as u32 {
+                        t.push([a, b, d]);
+                    } else {
+                        quad(&mut t, a, b, c, d);
+                    }
+                }
+            }
+        }
+        Primitive::Cylinder | Primitive::Cone => {
+            let top_r = if kind == Primitive::Cone { 0.0 } else { h };
+            for (y, r) in [(-h, h), (h, top_r)] {
+                for i in 0..=seg {
+                    let a = i as f32 / seg as f32 * TAU;
+                    p.push([r * a.cos(), y, -r * a.sin()]);
+                    uv.push([i as f32 / seg as f32, if y < 0.0 { 1.0 } else { 0.0 }]);
+                }
+            }
+            let w = seg as u32 + 1;
+            for i in 0..seg as u32 {
+                let (a, b, c, d) = (i, i + 1, w + i + 1, w + i);
+                if kind == Primitive::Cone {
+                    t.push([a, b, c]);
+                } else {
+                    quad(&mut t, a, b, c, d);
+                }
+            }
+            // caps (the cone only has a bottom)
+            for (y, r, up) in [(-h, h, false), (h, top_r, true)] {
+                if r <= 0.0 {
+                    continue;
+                }
+                let c = p.len() as u32;
+                p.push([0.0, y, 0.0]);
+                uv.push([0.5, 0.5]);
+                for i in 0..seg {
+                    let a = i as f32 / seg as f32 * TAU;
+                    p.push([r * a.cos(), y, -r * a.sin()]);
+                    uv.push([0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]);
+                }
+                for i in 0..seg as u32 {
+                    let (x, y2) = (c + 1 + i, c + 1 + (i + 1) % seg as u32);
+                    t.push(if up { [c, x, y2] } else { [c, y2, x] });
+                }
+            }
+        }
+        Primitive::Torus => {
+            let (big, small) = (h * 0.75, h * 0.25);
+            let minor = (seg / 2).max(3);
+            for i in 0..=seg {
+                let a = i as f32 / seg as f32 * TAU;
+                for j in 0..=minor {
+                    let b = j as f32 / minor as f32 * TAU;
+                    let r = big + small * b.cos();
+                    p.push([r * a.cos(), small * b.sin(), -r * a.sin()]);
+                    uv.push([i as f32 / seg as f32, j as f32 / minor as f32]);
+                }
+            }
+            let w = minor as u32 + 1;
+            for i in 0..seg as u32 {
+                for j in 0..minor as u32 {
+                    let (a, b, c, d) = (i * w + j, (i + 1) * w + j, (i + 1) * w + j + 1, i * w + j + 1);
+                    quad(&mut t, a, b, c, d);
+                }
+            }
+        }
+    }
+    // every face out by the right-hand rule: turn any that point in (checked against the centre, or up for flat ones)
+    for f in t.iter_mut() {
+        let [a, b, c] = f.map(|k| p[k as usize]);
+        let n = cross(sub(b, a), sub(c, a));
+        let mid = scale(add(add(a, b), c), 1.0 / 3.0);
+        let out = if kind == Primitive::Torus {
+            let ring = norm([mid[0], 0.0, mid[2]]);
+            sub(mid, scale(ring, h * 0.75))
+        } else if matches!(kind, Primitive::Plane | Primitive::Circle) {
+            [0.0, 1.0, 0.0]
+        } else {
+            mid
+        };
+        if dot(n, out) < 0.0 {
+            f.swap(1, 2);
+        }
+    }
+    (p, t, uv)
+}
+
+/// Adds a primitive at `at` into the model, in `shape` (a part / material), with only its points selected.
+pub fn add_primitive(m: &mut Mesh, kind: Primitive, at: V3, size: f32, seg: usize, shape: u32) -> usize {
+    let (p, t, uv) = primitive(kind, size, seg);
+    // one point per spot (a sphere's poles and seams, a cylinder's rim): UVs and normals stay per corner
+    let mut at_spot: HashMap<[i64; 3], u32> = HashMap::new();
+    let base: Vec<u32> = p
+        .iter()
+        .map(|&q| {
+            let w = add(q, at);
+            *at_spot.entry(w.map(|x| (x as f64 * 1e3).round() as i64)).or_insert_with(|| m.add_point(w))
+        })
+        .collect();
+    let mut corners = Vec::with_capacity(p.len());
+    for (k, &pi) in base.iter().enumerate() {
+        let n = norm(sub(p[k], [0.0; 3]));
+        let c = new_corner(shape, pi, if mesh_len(n) > 0.0 { n } else { [0.0, 1.0, 0.0] }, uv[k]);
+        Arc::make_mut(&mut m.corners).push(c);
+        corners.push((m.corners.len() - 1) as u32);
+    }
+    let flip = m.winding < 0.0;
+    let tris: Vec<Tri> = t.iter().map(|f| {
+        let mut c = f.map(|k| corners[k as usize]);
+        if flip {
+            c.swap(1, 2);
+        }
+        Tri { shape, c }
+    }).collect();
+    let n = tris.len();
+    Arc::make_mut(&mut m.tris).extend(tris);
+    let mut pts = base.clone();
+    pts.sort_unstable();
+    pts.dedup();
+    m.set_selection(&pts, false);
+    m.mark_dirty(&pts);
+    n
+}
+
+fn mesh_len(a: V3) -> f32 {
+    len(a)
+}
+
+#[cfg(test)]
+mod build_tests {
+    use super::*;
+
+    #[test]
+    fn primitives_face_out() {
+        for k in Primitive::ALL {
+            let (p, t, uv) = primitive(k, 100.0, 16);
+            assert_eq!(p.len(), uv.len(), "{k:?}");
+            assert!(!t.is_empty(), "{k:?}");
+            assert!(t.iter().flatten().all(|&i| (i as usize) < p.len()), "{k:?}");
+            if !matches!(k, Primitive::Plane | Primitive::Circle) {
+                // a closed shape: its faces' areas point out in total (signed volume > 0)
+                let vol: f32 = t.iter().map(|f| {
+                    let [a, b, c] = f.map(|i| p[i as usize]);
+                    dot(a, cross(b, c))
+                }).sum();
+                assert!(vol > 0.0, "{k:?} faces point in");
+            }
+        }
+        assert_eq!(Primitive::parse("UV sphere"), Some(Primitive::UvSphere));
+    }
+
+    fn empty() -> Mesh {
+        Mesh {
+            points: Default::default(),
+            corners: Default::default(),
+            tris: Default::default(),
+            sel: Default::default(),
+            dirty: Default::default(),
+            mode: SelMode::Vertex,
+            winding: 1.0,
+            shape_count: 1,
+            seams: Default::default(),
+        }
+    }
+
+    #[test]
+    fn build_a_strip_from_a_plane_and_points() {
+        let mut m = empty();
+        assert_eq!(add_primitive(&mut m, Primitive::Plane, [0.0, 0.0, 0.0], 100.0, 8, 0), 2);
+        assert_eq!(m.points.len(), 4);
+        let sphere_pts = {
+            let mut s = empty();
+            add_primitive(&mut s, Primitive::UvSphere, [0.0; 3], 100.0, 8, 0);
+            s.points.len()
+        };
+        assert_eq!(sphere_pts, 8 * 3 + 2, "poles and seam welded");
+        // pick one side of the plane and pull it out as a strip
+        let side: Vec<u32> = (0..4).filter(|&i| m.points[i as usize][0] > 0.0).collect();
+        m.set_selection(&side, false);
+        assert_eq!(extrude(&mut m), ("edges", 2));
+        assert_eq!(m.tris.len(), 4);
+        let new = m.selected();
+        assert!(new.iter().all(|&p| p >= 4));
+        // the strip faces the same way as the plane (up)
+        for t in m.tris.iter() {
+            assert!(m.tri_normal(t)[1] > 0.0 || mesh_len(m.tri_cross(t)) < 1e-3);
+        }
+        // three new points + Fill = a triangle
+        m.select_none();
+        for q in [[300.0, 0.0, 0.0], [400.0, 0.0, 0.0], [300.0, 0.0, -100.0]] {
+            add_point_at(&mut m, q, true);
+        }
+        let before = m.tris.len();
+        assert_eq!(fill(&mut m), 1);
+        assert_eq!(m.tris.len(), before + 1);
     }
 }

@@ -157,6 +157,13 @@ pub fn right_panel(app: &mut App, ctx: &egui::Context) {
             crate::importer::panel(app, ui);
             crate::scenery::panel(app, ui);
             crate::coledit::panel(app, ui);
+            crate::theme::section(ui, &th, "Grid, cursor & coordinates", "The floor grid, world coordinates in the view's corner, and the 3D cursor (Shift+right-click places it)", false, |ui| {
+                crate::create::view_settings(app, ui);
+                ui.label(format!("3D cursor: {:.1}, {:.1}, {:.1}", app.create.cursor[0], app.create.cursor[1], app.create.cursor[2]));
+                if ui.button("Reset cursor").on_hover_text("Back to the origin (0, 0, 0)").clicked() {
+                    app.create.cursor = [0.0; 3];
+                }
+            });
             crate::theme::section(ui, &th, "Picked", "What you clicked in the view: its model, material and textures, and buttons to hide or isolate it", true, |ui| picked_ui(app, ui));
             crate::theme::section(ui, &th, "Time and weather", "The stage's time of day, weather, room and lighting switches", true, |ui| env_ui(app, ui));
             crate::theme::section(ui, &th, "Animations", "Play, pause and scrub the loaded animations", false, |ui| anim_ui(app, ui));

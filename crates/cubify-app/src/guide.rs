@@ -163,6 +163,25 @@ pub const PAGES: &[Page] = &[
     },
     Page {
         chapter: "Editing",
+        title: "Building from nothing",
+        icons: &[Icon::Extrude, Icon::Fill],
+        tab: Some(Tab::Shape),
+        body: &[
+            Text("Like Blender: start with an empty model and build it up from meshes, points and faces."),
+            Steps(&[
+                "Shape tab → New model. It starts empty, with one plain material.",
+                "Shift+right-click in the view puts the 3D cursor (the red-and-white ring) where the next thing goes: on a surface, or on the floor grid.",
+                "Shift+A (or Add mesh in the panel) adds a plane, cube, circle, UV sphere, cylinder, cone or torus at the cursor, already picked: move (G), turn (R) or scale (S) it.",
+                "Ctrl+right-click adds single points under the mouse; pick three or more and Fill (F) to make a face between them.",
+                "Extrude (E) grows the model: faces pull out as a new part, open edges as a new strip of faces, points as copies you then Fill.",
+                "The Item & 3D cursor panel takes exact positions: type where the selection's centre goes, or where the cursor sits.",
+                "Save .bmd… when it's done (or Add from Cubify in the .dusk builder).",
+            ]),
+            Tip("Cubify keeps faces only, so a point no face uses is dropped when the model is saved. The floor grid, the coordinates in the corner and the axis gizmo (click an axis to look from that side) are in every tab."),
+        ],
+    },
+    Page {
+        chapter: "Editing",
         title: "Filling a hole in the ground",
         icons: &[Icon::Fill],
         tab: Some(Tab::Shape),

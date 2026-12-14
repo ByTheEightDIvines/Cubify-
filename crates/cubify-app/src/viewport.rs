@@ -94,6 +94,8 @@ pub struct Look<'a> {
     pub fx_sky: Vec<crate::fx::FxBatch>,
     pub fx_world: Vec<crate::fx::FxBatch>,
     pub btis: &'a HashMap<String, gxtex::Texture>,
+    /// The floor grid's lines (None = off).
+    pub grid: Option<Vec<([f32; 3], [f32; 3], [f32; 4])>>,
 }
 
 pub struct Viewport {
@@ -113,6 +115,7 @@ pub struct Viewport {
     bloom: Option<crate::bloom::Bloom>,
     fx: Option<crate::fx::Fx>,
     marks: Option<crate::marks::Marks>,
+    grid: Option<crate::grid::Grid>,
     colview: Option<crate::colview::ColView>,
     pub models: Vec<GpuModel>,
     pub shade: bool,
@@ -324,6 +327,7 @@ impl Viewport {
             bloom: None,
             fx: None,
             marks: None,
+            grid: None,
             colview: None,
             models: Vec::new(),
             shade: false,
@@ -795,6 +799,10 @@ impl Viewport {
         if look.env.collision.show && !look.env.collision.verts.is_empty() {
             let c = self.colview.get_or_insert_with(|| crate::colview::ColView::new(rs, COLOR_FORMAT, DEPTH_FORMAT));
             c.draw(rs, encoder, cv, dv, &look.camera.view_proj(aspect), &look.env.collision);
+        }
+        if let Some(lines) = look.grid.as_ref() {
+            let g = self.grid.get_or_insert_with(|| crate::grid::Grid::new(rs, COLOR_FORMAT, DEPTH_FORMAT));
+            g.draw(rs, encoder, cv, dv, &look.camera.view_proj(aspect), look.camera.target, crate::create::grid_step(look.camera.distance) * 55.0, lines);
         }
         let list = Self::mark_list(look);
         if list.is_empty() {

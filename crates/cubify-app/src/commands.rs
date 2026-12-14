@@ -72,6 +72,7 @@ pub fn run(app: &mut App, rs: &RenderState, link: &Link, cmd: &Command) -> Value
             let start = app.log.len().saturating_sub(n);
             Ok(json!({ "lines": app.log[start..] }))
         }
+        n if crate::create::COMMANDS.contains(&n) => crate::create::run(app, n, b),
         n if n.starts_with("build_") => crate::build::run(app, rs, n, b),
         n if crate::scenery::COMMANDS.contains(&n) => crate::scenery::run(app, rs, n, b),
         n if crate::coledit::COMMANDS.contains(&n) => crate::coledit::run(app, n, b),
@@ -300,7 +301,8 @@ fn snapshot(app: &mut App, rs: &RenderState, link: &Link, id: &str, b: &Value, i
         .map(|a| a.iter().filter_map(|t| Some((t.get("text").and_then(|s| s.as_str()).unwrap_or("").to_string(), f32s::<3>(t.get("pos"))?))).collect())
         .unwrap_or_default();
     let fe = crate::frame_env_full(&app.env, &app.cols, &mut app.wsim, app.view.as_ref(), &app.camera, [w, h]);
-    let look = fe.look(&app.env, &app.camera, !app.hide_sky, !app.no_bloom, &app.btis, app.player.cloud);
+    let mut look = fe.look(&app.env, &app.camera, !app.hide_sky, !app.no_bloom, &app.btis, app.player.cloud);
+    look.grid = (!app.create.hide_grid).then(|| crate::create::grid_lines(&app.camera));
     let view = app.view.as_mut().ok_or("nothing is open")?;
     let px = view.render_image(rs, [w, h], &look);
     let mut img = Image { w, h, px };
@@ -340,7 +342,8 @@ fn sheet(app: &mut App, rs: &RenderState, link: &Link, id: &str, b: &Value, imag
             return Err(format!("view {}: {e}", i + 1));
         }
         let fe = crate::frame_env_full(&app.env, &app.cols, &mut app.wsim, app.view.as_ref(), &cam, [cw, ch]);
-        let look = fe.look(&app.env, &cam, !app.hide_sky, !app.no_bloom, &app.btis, app.player.cloud);
+        let mut look = fe.look(&app.env, &cam, !app.hide_sky, !app.no_bloom, &app.btis, app.player.cloud);
+        look.grid = (!app.create.hide_grid).then(|| crate::create::grid_lines(&cam));
         let view = app.view.as_mut().ok_or("nothing is open")?;
         let px = view.render_image(rs, [cw, ch], &look);
         let cell = Image { w: cw, h: ch, px };
