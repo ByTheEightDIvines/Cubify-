@@ -82,7 +82,7 @@ pub const PAGES: &[Page] = &[
                 ("Picked", "Click any piece in the view to see its model, material and texture. Hide it, show only it, or frame it. Its Backface Culling box (like Blender's, per material) hides the material's back sides; off, both sides draw."),
                 ("Time and weather", "Change the hour, the weather and the room's lighting, just like in the game."),
                 ("Animations", "Play, pause and scrub through animations."),
-                ("Placements", "The actors and objects a stage places: look at them, move them, copy or add new ones."),
+                ("Placements", "The actors and objects a stage places: look at them, move them, copy or add new ones. Placement files exports the .dzs / .dzr with your edits, or sends it to your .dusk."),
                 ("Save", "Write your changes back into the archives they came from."),
             ]),
             Tip("Screenshot… at the top saves the view as a PNG."),
@@ -326,9 +326,9 @@ pub const PAGES: &[Page] = &[
         icons: &[Icon::Help],
         tab: None,
         body: &[
-            Text("Set your game dump folder once (the folder with files/res, or res itself) and Cubify remembers it. Replace in archive, the .dusk builder and Find in dump all use it."),
+            Text("Set your game dump folder once (the folder with files/res, or res itself) and Cubify remembers it. Replace in archive, the .dusk builder and Find in dump all use it. You can set it from Game dump… in the top bar or from Game dump → Set… in the .dusk builder, with nothing opened."),
             Steps(&[
-                "Click Find in dump… (Imported models → Replace in archive).",
+                "Click Game dump… in the top bar (or Find in dump… under Imported models → Replace in archive).",
                 "Set… your dump folder if it isn't set.",
                 "Search by name (part of an archive or model name), or by my model's shape: models with the closest proportions, size and joint count to your last import.",
                 "Click a result to replace that model with your import.",
@@ -379,6 +379,7 @@ pub const PAGES: &[Page] = &[
         body: &[
             Text("Build .dusk… at the top opens the mod builder. A .dusk file is a Dusklight mod: drop it in Dusklight's mods folder and it's installed."),
             Steps(&[
+                "Check Game dump at the top shows your dump folder (Set… if it doesn't): every file's place is checked against it.",
                 "Fill in the mod's ID (like com.yourname.my_mod), name, version, author and description, and add an icon if you like.",
                 "Tick what kind of mod it is: models, maps, menus, fonts, text, particles, sound, HD textures, code or scripts.",
                 "Add files…: each file gets a kind and goes to the right place in the mod by itself.",
@@ -422,6 +423,23 @@ pub const PAGES: &[Page] = &[
             ]),
             Text("Cubify keeps every collision triangle you didn't touch exactly as it was, and builds the file's lookup tree fresh. It refuses to save a file with 16,384 or more triangles: more can crash the game when Link's shadow falls on them."),
             Tip("A pit you filled in the model still has its pit in the collision until you change that too."),
+        ],
+    },
+    Page {
+        chapter: "Sharing your mod",
+        title: "Stage placements in a mod",
+        icons: &[Icon::TabView],
+        tab: Some(Tab::View),
+        body: &[
+            Text("A stage's placements (actors, objects, chests, spawn points, doors) live in its stage.dzs and each room's .dzr, inside the stage and room archives. Edit them in the View tab's Placements, then put only the changed file in your mod."),
+            Steps(&[
+                "Open the stage folder (Open folder…) and edit placements: move, turn, scale, rename, copy, add or delete, and change params.",
+                "Open Placement files (.dzs / .dzr) under the Placements list. Files you changed say changed.",
+                "Send to .dusk adds that file to your mod as a single-file replacement inside its stage archive; the rest of the archive stays the game's own.",
+                "Or Export… saves the file on its own, with your edits.",
+            ]),
+            Text("Lighting, exits, paths and cameras in these files are shown but not edited; they are kept exactly as they are."),
+            Tip("Save still writes your edits back into the archive, as before."),
         ],
     },
     Page {

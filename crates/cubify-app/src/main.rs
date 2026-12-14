@@ -23,6 +23,7 @@ mod bloom;
 mod build;
 mod camera;
 mod coledit;
+mod dzexport;
 mod replace;
 mod uictl;
 mod colview;
@@ -699,6 +700,9 @@ impl eframe::App for App {
                         };
                         self.say(msg);
                     }
+                }
+                if theme::button(ui, &th, "Game dump…", "Set your game dump folder (your extracted game files) and search it for archives and models", false, true).clicked() {
+                    self.gui.find_open = true;
                 }
                 if theme::button(ui, &th, "Build .dusk…", "Package a Dusklight mod: details, pictures and files", false, true).clicked() {
                     if self.dusk.project.version.is_empty() && self.dusk.project.id.is_empty() {

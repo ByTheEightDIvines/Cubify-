@@ -296,7 +296,7 @@ pub fn problems(p: &Project) -> (Vec<String>, Vec<String>) {
         }
     }
     if dump_unset {
-        w.push("Set your game dump folder (Find in dump → Set…) so Cubify can check every file's place against the game.".into());
+        w.push("Set your game dump folder (Game dump → Set… at the top of this window, or Game dump… in the top bar) so Cubify can check every file's place against the game.".into());
     }
     (e, w)
 }
@@ -558,6 +558,22 @@ impl DuskWindow {
                 }
                 if i % 2 == 1 {
                     ui.end_row();
+                }
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong("Game dump");
+            match crate::replace::dump_folder() {
+                Some(p) => ui.label(p.display().to_string()),
+                None => ui.colored_label(egui::Color32::from_rgb(230, 180, 70), "not set"),
+            };
+            if ui.button("Set…").on_hover_text("Your extracted game files (the folder with files/res, or res itself). Every file's place in the mod is checked against it").clicked() {
+                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    self.status = match crate::replace::set_dump_folder(&d) {
+                        Ok(r) => format!("Game dump set (res = {})", r.display()),
+                        Err(e) => e,
+                    };
                 }
             }
         });

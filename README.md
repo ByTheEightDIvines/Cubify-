@@ -56,6 +56,10 @@ from other programs, puts them where the game expects them, and packs everything
   Game files are replaced one file at a time, inside the game's own archive, and every file's place is checked
   against your dump before building. Whole archives are only for adding **new** archives to the game: Cubify
   refuses one with the same name as a game archive
+- **Stage placements in a mod**: edit a stage's actors, objects, chests, spawn points and doors, then export the
+  changed `.dzs` / `.dzr` on its own or send it to the `.dusk` as a single-file replacement
+- **Game dump**: set your extracted game files once (top bar → **Game dump…**, or in the mod builder) and every
+  file's place is checked against it
 - Export to OBJ, glTF / GLB, DAE, PLY and STL
 
 **Work with an AI assistant (optional)**
@@ -66,7 +70,7 @@ from other programs, puts them where the game expects them, and packs everything
 
 ## Controls
 
-Press **F1** in the app for the built-in guide (26 pages, a walkthrough for new users), every hotkey and an icon guide.
+Press **F1** in the app for the built-in guide (27 pages, a walkthrough for new users), every hotkey and an icon guide.
 
 | | |
 |---|---|

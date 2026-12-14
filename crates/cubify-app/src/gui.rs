@@ -487,6 +487,7 @@ fn place_ui(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     }
+    crate::dzexport::panel(app, ui);
     if let Some(k) = pick {
         let p = &app.env.place[k];
         app.env.place_sel = Some((p.dz, p.tag.clone(), p.i));
