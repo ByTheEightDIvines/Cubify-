@@ -24,6 +24,7 @@ mod build;
 mod camera;
 mod coledit;
 mod dzexport;
+mod crashlog;
 mod replace;
 mod uictl;
 mod colview;
@@ -57,6 +58,7 @@ fn main() -> eframe::Result {
         mcp::serve();
         return Ok(());
     }
+    crashlog::install();
     let link = link::Link::open(link::folder()).ok();
     let options = eframe::NativeOptions {
         viewport: {
@@ -69,7 +71,13 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    eframe::run_native("Cubify", options, Box::new(|_cc| Ok(Box::new(App { link, ..Default::default() }))))
+    eframe::run_native("Cubify", options, Box::new(|_cc| {
+        let mut app = App { link, ..Default::default() };
+        if let Some(m) = crashlog::last_run() {
+            app.say(m);
+        }
+        Ok(Box::new(app))
+    }))
 }
 
 struct OpenedFile {

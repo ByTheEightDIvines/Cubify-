@@ -535,6 +535,9 @@ fn anim_cmd(app: &mut App, b: &Value) -> Res {
         let f = app.player.frame;
         let v = app.view.as_mut().ok_or("nothing is open")?;
         let m = &mut v.models[mi];
+        let kind = std::mem::discriminant(&app.player.list[ai].kind);
+        let list = &app.player.list;
+        m.playing.retain(|&o| std::mem::discriminant(&list[o].kind) != kind);
         m.playing.push(ai);
         crate::anim::apply(&mut m.bmd, &mut m.anim, &app.player.list[ai], f);
     }

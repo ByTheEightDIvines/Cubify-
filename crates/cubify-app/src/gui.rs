@@ -419,10 +419,18 @@ fn anim_ui(app: &mut App, ui: &mut egui::Ui) {
             app.set_frame(f);
         }
     });
-    let target = app.gui.sel.as_ref().filter(|s| valid(app, s)).map(|s| (s.mi, s.model.clone()));
-    ui.weak(match &target {
-        Some((_, n)) => format!("▶ on a row plays it on the picked model ({n})"),
-        None => "Pick a model in the view to play an animation on it.".to_string(),
+    // The picked model; with nothing picked, the model already playing something (or the one being replaced).
+    let picked = app.gui.sel.as_ref().filter(|s| valid(app, s)).map(|s| (s.mi, s.model.clone()));
+    let fallback = || -> Option<(usize, String)> {
+        let v = app.view.as_ref()?;
+        let rep = app.imports.iter().rev().find(|x| x.replace.is_some()).map(|x| x.name.clone());
+        v.models.iter().position(|m| !m.playing.is_empty()).or_else(|| v.models.iter().position(|m| rep.as_deref().is_some_and(|r| m.name == r || m.name.ends_with(r)))).map(|i| (i, v.models[i].name.clone()))
+    };
+    let target = picked.clone().or_else(fallback);
+    ui.weak(match (&picked, &target) {
+        (Some((_, n)), _) => format!("▶ on a row plays it on the picked model ({n}), in place of the one playing"),
+        (None, Some((_, n))) => format!("▶ on a row plays it on {n}, in place of the one playing (click another model in the view to play on that instead)"),
+        _ => "Click a model in the view first, then ▶ on a row plays that animation on it.".to_string(),
     });
     let mut play: Option<usize> = None;
     egui::ScrollArea::vertical().id_salt("anims").max_height(220.0).show(ui, |ui| {
@@ -431,17 +439,29 @@ fn anim_ui(app: &mut App, ui: &mut egui::Ui) {
                 if ui.add_enabled(target.is_some(), egui::Button::new("▶").small()).clicked() {
                     play = Some(i);
                 }
-                ui.label(format!("{}  ({} frames)", a.name, a.len));
+                let on = target.as_ref().and_then(|(mi, _)| app.view.as_ref()?.models.get(*mi)).is_some_and(|m| m.playing.contains(&i));
+                let text = format!("{}  ({} frames)", a.name, a.len);
+                if on {
+                    ui.strong(text);
+                } else {
+                    ui.label(text);
+                }
             });
         }
     });
     if let (Some(ai), Some((mi, _))) = (play, target) {
         let f = app.player.frame;
         if let Some(m) = app.view.as_mut().and_then(|v| v.models.get_mut(mi)) {
-            if !m.playing.contains(&ai) {
-                m.playing.push(ai);
-            }
+            // One skeleton animation at a time (the new one replaces the old); texture and colour ones stack.
+            let kind = std::mem::discriminant(&app.player.list[ai].kind);
+            let list = &app.player.list;
+            m.playing.retain(|&o| std::mem::discriminant(&list[o].kind) != kind);
+            m.playing.push(ai);
             crate::anim::apply(&mut m.bmd, &mut m.anim, &app.player.list[ai], f);
+        }
+        app.player.playing = true;
+        if app.player.speed == 0.0 {
+            app.player.speed = 1.0;
         }
     }
     if let Some(v) = app.view.as_ref() {

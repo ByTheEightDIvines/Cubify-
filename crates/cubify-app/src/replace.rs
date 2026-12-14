@@ -491,8 +491,10 @@ pub fn anims_from(app: &mut App, i: usize, arc: &Path) -> Result<String, String>
             skipped += 1;
             continue;
         }
+        // Only the first one starts playing; the rest are listed in the View tab to pick with ▶.
+        let bound = if fit.is_empty() && !app.view.as_ref().is_some_and(|v| v.models.iter().any(|m| m.name == name && !m.playing.is_empty())) { vec![name.clone()] } else { vec![] };
         fit.push(an.name.clone());
-        app.pending_anims.push((an, vec![name.clone()]));
+        app.pending_anims.push((an, bound));
     }
     if let Some(r) = app.imports[i].replace.as_mut() {
         if !r.anim_arcs.contains(&arc.to_path_buf()) {
@@ -500,7 +502,7 @@ pub fn anims_from(app: &mut App, i: usize, arc: &Path) -> Result<String, String>
         }
         r.anims.extend(fit.iter().cloned());
     }
-    Ok(format!("{} animations fit the skeleton ({joints} joints) and are on the model ({skipped} others left out); play them in the View tab", fit.len()))
+    Ok(format!("{} animations fit the skeleton ({joints} joints; {skipped} others left out). The first is playing; pick another with ▶ in the View tab's Animations", fit.len()))
 }
 
 /// Step 7a: a copy of the archive with only the model swapped (every other file byte for byte the same).

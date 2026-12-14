@@ -81,11 +81,11 @@ pub const PAGES: &[Page] = &[
             Keys(&[
                 ("Picked", "Click any piece in the view to see its model, material and texture. Hide it, show only it, or frame it. Its Backface Culling box (like Blender's, per material) hides the material's back sides; off, both sides draw."),
                 ("Time and weather", "Change the hour, the weather and the room's lighting, just like in the game."),
-                ("Animations", "Play, pause and scrub through animations."),
+                ("Animations", "Play, pause and scrub through animations. ▶ on a row plays that one on the picked model (or the one already playing), in place of the one before."),
                 ("Placements", "The actors and objects a stage places: look at them, move them, copy or add new ones. Placement files exports the .dzs / .dzr with your edits, or sends it to your .dusk."),
                 ("Save", "Write your changes back into the archives they came from."),
             ]),
-            Tip("Screenshot… at the top saves the view as a PNG."),
+            Tip("Screenshot… at the top saves the view as a PNG. If Cubify ever closes unexpectedly, what happened is written to crash.log (in Cubify's settings folder, next to settings.json); send that file to get it fixed."),
         ],
     },
     Page {
@@ -311,7 +311,7 @@ pub const PAGES: &[Page] = &[
                 "Your model is matched to the original: moved, turned and sized to sit where it does (Show vanilla to compare).",
                 "Fine-tune if it isn't quite right: Move, Turn and Scale (per axis; Mirror flips left/right) on top of the match. Reset to match goes back.",
                 "Skeleton + automatic weights gives it the archive's own skeleton, so the game's animations fit, and works out the weights. Weights on joints with the same names are kept.",
-                "Check it: the stress poses (bend, twist, spread) need no animations; Animations from which .arc? loads real ones (the same archive by default) and lists only those that fit the skeleton. Play them in the View tab.",
+                "Check it: the stress poses (bend, twist, spread) need no animations; Animations from which .arc? loads real ones (the same archive by default) and lists only those that fit the skeleton. The first one plays; open Animations in the View tab and press ▶ on any row to switch.",
                 "Save archive copy… writes the archive with only your model swapped, or Send to .dusk adds it to your mod as a single-file replacement.",
             ]),
             Text("Pose check: if the mesh round a joint doesn't lie along its bone, Cubify warns you. That usually means your model is in another pose than the skeleton (arms down against a T-pose), which spoils the weights."),
