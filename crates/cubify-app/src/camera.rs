@@ -58,11 +58,16 @@ pub struct Camera {
     pub distance: f32,
     pub fovy: f32,
     pub ortho: bool,
+    /// How fast W A S D / Q E fly, in game units a second (Link is 163 tall). Shift = 3x.
+    pub fly_speed: f32,
 }
+
+pub const DEFAULT_FLY_SPEED: f32 = 3000.0;
+pub const FLY_SPEED_RANGE: (f32, f32) = (20.0, 200_000.0);
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { target: [0.0, 0.0, 0.0], yaw: 0.8, pitch: 0.35, distance: 2000.0, fovy: 50f32.to_radians(), ortho: false }
+        Self { target: [0.0, 0.0, 0.0], yaw: 0.8, pitch: 0.35, distance: 2000.0, fovy: 50f32.to_radians(), ortho: false, fly_speed: DEFAULT_FLY_SPEED }
     }
 }
 
@@ -170,13 +175,18 @@ impl Camera {
         }
     }
 
+    /// Scroll while holding the right mouse button: faster / slower flying (like Blender's fly mode).
+    pub fn scale_fly_speed(&mut self, scroll: f32) {
+        self.fly_speed = (self.fly_speed * (scroll * 0.004).exp()).clamp(FLY_SPEED_RANGE.0, FLY_SPEED_RANGE.1);
+    }
+
     pub fn zoom(&mut self, scroll: f32) {
         self.distance = (self.distance * (-scroll * 0.002).exp()).clamp(1.0, 1_000_000.0);
     }
 
     pub fn fly(&mut self, forward: f32, right: f32, up: f32, dt: f32, fast: bool) {
         let (f, r, _) = self.basis();
-        let speed = self.distance.max(50.0) * if fast { 3.0 } else { 1.0 } * dt;
+        let speed = self.fly_speed.clamp(FLY_SPEED_RANGE.0, FLY_SPEED_RANGE.1) * if fast { 3.0 } else { 1.0 } * dt;
         for i in 0..3 {
             self.target[i] += (f[i] * forward + r[i] * right) * speed;
         }

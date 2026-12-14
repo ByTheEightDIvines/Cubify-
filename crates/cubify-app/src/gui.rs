@@ -286,6 +286,7 @@ fn env_ui(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     let mut placements = false;
+    let mut msg: Option<String> = None;
     {
         let e = &mut app.env;
         ui.horizontal(|ui| {
@@ -330,6 +331,23 @@ fn env_ui(app: &mut App, ui: &mut egui::Ui) {
             ui.checkbox(&mut e.sunmoon, "Sun/moon light").on_hover_text("Light from the sun by day and the moon by night");
             ui.checkbox(&mut e.actor_light, "Actor light").on_hover_text("The lighting the game gives characters and objects");
         });
+        if e.stage.is_some() {
+            let id = egui::Id::new("fog_distance_edit");
+            let now = e.state().map(|s| [s.p.fog_start_z, s.p.fog_end_z]).unwrap_or([500.0, 120000.0]);
+            let mut v: [f32; 2] = ui.data_mut(|d| *d.get_temp_mut_or(id, now));
+            let mut apply = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Fog distance").on_hover_text("Where the stage's fog starts and where it is fully thick, in game units (Link is 163 tall)");
+                ui.add(egui::DragValue::new(&mut v[0]).speed(50.0).range(0.0..=1_000_000.0).prefix("start "));
+                ui.add(egui::DragValue::new(&mut v[1]).speed(100.0).range(1.0..=1_000_000.0).prefix("end "));
+                apply = ui.button("Set").on_hover_text("Write these into every time of day and weather in the stage file. Saved with the stage archive").clicked();
+            });
+            if apply && v[1] > v[0] {
+                let n = e.set_fog(Some(v[0]), Some(v[1]), None);
+                msg = Some(format!("Fog set to {:.0}-{:.0} in {n} palettes of the stage file (save the stage archive to keep it)", v[0], v[1]));
+            }
+            ui.data_mut(|d| d.insert_temp(id, v));
+        }
         let tw = e.twilight;
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut e.twilight, "Twilight").on_hover_text("Show the stage covered in Twilight");
@@ -400,6 +418,9 @@ fn env_ui(app: &mut App, ui: &mut egui::Ui) {
     }
     if let Some(s) = app.env.state() {
         ui.weak(format!("palette {} to {} ({:.0}%), set {}", s.pids[0], s.pids[1], s.ratio * 100.0, s.psel));
+    }
+    if let Some(m) = msg {
+        app.say(m);
     }
 }
 
@@ -663,6 +684,14 @@ fn save_ui(app: &mut App, ui: &mut egui::Ui) {
 
 pub fn view_tools(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     let th = app.themes.theme().clone();
+    ui.horizontal(|ui| {
+        ui.label("Fly speed").on_hover_text("How fast W A S D and Q / E move the camera, in game units a second (Link is 163 tall). Shift flies 3x faster. You can also scroll while holding the right mouse button");
+        let (lo, hi) = crate::camera::FLY_SPEED_RANGE;
+        ui.add(egui::Slider::new(&mut app.camera.fly_speed, lo..=hi).logarithmic(true).suffix(" /s"));
+        if ui.small_button("Reset").on_hover_text("Back to 3000 a second").clicked() {
+            app.camera.fly_speed = crate::camera::DEFAULT_FLY_SPEED;
+        }
+    });
     if crate::theme::button(ui, &th, "Screenshot…", "Save the view as a PNG picture", false, true).clicked() {
         if let Some(p) = rfd::FileDialog::new().set_file_name("cubify.png").add_filter("PNG", &["png"]).save_file() {
             app.gui.shot = Some(p);

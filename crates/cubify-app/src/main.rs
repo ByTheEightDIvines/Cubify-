@@ -198,7 +198,7 @@ pub struct FrameEnv {
 }
 
 impl FrameEnv {
-    pub fn look<'a>(&'a self, app_env: &'a env::Env, camera: &'a Camera, show_sky: bool, bloom_on: bool, btis: &'a HashMap<String, gxtex::Texture>, cloud: [f32; 2]) -> viewport::Look<'a> {
+    pub fn look<'a>(&'a self, app_env: &'a env::Env, camera: &'a Camera, show_sky: bool, bloom_on: bool, btis: &'a HashMap<String, gxtex::Texture>, cloud: [f32; 2], kumo: [f32; 4]) -> viewport::Look<'a> {
         viewport::Look {
             camera,
             env: app_env,
@@ -207,6 +207,7 @@ impl FrameEnv {
             sky: self.sky.as_ref(),
             bloom: self.raw.as_ref().filter(|_| bloom_on).map(bloom::params),
             cloud,
+            kumo,
             fx_sky: if show_sky { self.fx_sky.clone() } else { Vec::new() },
             fx_world: if show_sky { self.fx_world.clone() } else { self.fx_world[..self.lens_at.min(self.fx_world.len())].to_vec() },
             btis,
@@ -535,7 +536,15 @@ impl App {
             self.env.read_placements();
         }
         let mut applied = false;
+        let mut scenery = false;
         for (a, bound) in self.pending_anims.drain(..) {
+            // the game runs a stage's and a room's texture animations all the time (water, mist, sun, scrolling
+            // grass): start those playing as soon as they load, the way the game shows them
+            if matches!(a.kind, cubify_formats::anim::Kind::Btk { .. } | cubify_formats::anim::Kind::Brk { .. } | cubify_formats::anim::Kind::Btp { .. })
+                && bound.iter().any(|n| n.contains("bmdr/") || n.contains("bmdp/"))
+            {
+                scenery = true;
+            }
             let ai = self.player.list.len();
             for m in &mut view.models {
                 if bound.contains(&m.name) {
@@ -544,6 +553,12 @@ impl App {
             }
             self.player.list.push(a);
             applied = true;
+        }
+        if scenery && !self.player.playing {
+            self.player.playing = true;
+            if self.player.speed == 0.0 {
+                self.player.speed = 1.0;
+            }
         }
         if applied {
             let f = self.player.frame;
@@ -665,6 +680,17 @@ impl eframe::App for App {
             self.set_frame(self.player.frame + dt * 30.0 * self.player.speed.max(0.0));
             let k = 0.7 * 0.5 * 0.0014 * dt * 30.0 * self.player.speed;
             self.player.cloud = self.player.cloud.map(|x| (x + k) - (x + k).floor());
+            // d_a_vrbox2: the clouds drift across the view with the wind: tx += cross(-wind, camera forward) * 0.0005 * wind power
+            let (wv, wp) = weather::wind_target(&self.env);
+            let (e, t) = (self.camera.eye(), self.camera.target);
+            let (fx, fz) = (t[0] - e[0], t[2] - e[2]);
+            let fl = (fx * fx + fz * fz).sqrt().max(1e-6);
+            let cross = (-wv[0] as f32) * (fz / fl) - (-wv[2] as f32) * (fx / fl);
+            let step = cross * 0.0005 * wp as f32 * dt * 30.0 * self.player.speed.max(0.0);
+            for (i, mul) in [1.0f32, 1.75, 4.4, 2.2].into_iter().enumerate() {
+                let v = self.player.kumo[i] + step * mul;
+                self.player.kumo[i] = v - v.floor();
+            }
             ctx.request_repaint();
         }
         if let Some(rs) = frame.wgpu_render_state() {
@@ -930,9 +956,14 @@ impl eframe::App for App {
                 self.camera.pan(d.x, d.y);
             }
             if response.hovered() && !shape_tab {
-                let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+                let (scroll, rmb) = ctx.input(|i| (i.smooth_scroll_delta.y, i.pointer.secondary_down()));
                 if scroll != 0.0 {
-                    self.camera.zoom(scroll);
+                    if rmb {
+                        self.camera.scale_fly_speed(scroll);
+                        self.say(format!("Fly speed {:.0}", self.camera.fly_speed));
+                    } else {
+                        self.camera.zoom(scroll);
+                    }
                 }
             }
             if !ctx.wants_keyboard_input() && !shape_tab {
@@ -954,7 +985,7 @@ impl eframe::App for App {
                     let ppp = ctx.pixels_per_point();
                     let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
                     let fe = frame_env_full(&self.env, &self.cols, &mut self.wsim, Some(view), &self.camera, size);
-                    let mut look = fe.look(&self.env, &self.camera, !self.hide_sky, !self.no_bloom, &self.btis, self.player.cloud);
+                    let mut look = fe.look(&self.env, &self.camera, !self.hide_sky, !self.no_bloom, &self.btis, self.player.cloud, self.player.kumo);
                     look.grid = (!self.create.hide_grid).then(|| create::grid_lines(&self.camera));
                     let id = view.render(rs, size, &look);
                     if let Some(path) = self.gui.shot.take() {

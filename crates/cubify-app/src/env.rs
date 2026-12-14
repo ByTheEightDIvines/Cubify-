@@ -354,6 +354,55 @@ impl Env {
         u8_(&st.d, p + 2) & 8 != 0
     }
 
+    /// Every palette entry (all PAL/Pale chunks of the stage file): (chunk, index, fog start, fog end).
+    pub fn fog_table(&self) -> Vec<(String, usize, f32, f32)> {
+        let Some(st) = self.stage.as_ref() else { return Vec::new() };
+        let mut tags: Vec<&String> = st.chunks.keys().filter(|t| t.starts_with("PAL") || t.as_str() == "Pale").collect();
+        tags.sort();
+        let mut out = Vec::new();
+        for t in tags {
+            let c = st.chunks[t];
+            for i in 0..c.count {
+                let o = c.off + 0x34 * i;
+                if o + 0x34 <= st.d.len() {
+                    out.push((t.clone(), i, f32_(&st.d, o + 0x24), f32_(&st.d, o + 0x28)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Sets the fog distances in the stage file's palettes (all of them, or the listed indexes) and marks it changed.
+    /// Returns how many palette entries were changed.
+    pub fn set_fog(&mut self, start: Option<f32>, end: Option<f32>, only: Option<&[usize]>) -> usize {
+        let Some(st) = self.stage.as_mut() else { return 0 };
+        let tags: Vec<String> = st.chunks.keys().filter(|t| t.starts_with("PAL") || t.as_str() == "Pale").cloned().collect();
+        let mut n = 0;
+        for t in tags {
+            let c = st.chunks[&t];
+            for i in 0..c.count {
+                if only.is_some_and(|l| !l.contains(&i)) {
+                    continue;
+                }
+                let o = c.off + 0x34 * i;
+                if o + 0x34 > st.d.len() {
+                    continue;
+                }
+                if let Some(v) = start {
+                    st.d[o + 0x24..o + 0x28].copy_from_slice(&v.to_be_bytes());
+                }
+                if let Some(v) = end {
+                    st.d[o + 0x28..o + 0x2C].copy_from_slice(&v.to_be_bytes());
+                }
+                n += 1;
+            }
+        }
+        if n > 0 {
+            st.dirty = true;
+        }
+        n
+    }
+
     pub fn all_dz(&self) -> Vec<&Dz> {
         let mut keys: Vec<&usize> = self.rooms.keys().collect();
         keys.sort();

@@ -10,7 +10,7 @@ use crate::App;
 
 type Res = Result<Value, String>;
 
-pub const COMMANDS: [&str; 9] = ["material_import", "piece_cut", "piece_save", "piece_load", "piece_list", "scatter", "edge", "float_check", "shadow_bake"];
+pub const COMMANDS: [&str; 11] = ["backdrop", "quads", "material_import", "piece_cut", "piece_save", "piece_load", "piece_list", "scatter", "edge", "float_check", "shadow_bake"];
 
 fn num(b: &Value, k: &str) -> Option<f32> {
     b.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).map(|v| v as f32)
@@ -220,6 +220,72 @@ fn add_to(app: &mut App, rs: &RenderState, target: &str, source: &str, mats: &[S
 
 pub fn run(app: &mut App, rs: &RenderState, cmd: &str, b: &Value) -> Res {
     match cmd {
+        "backdrop" => {
+            let target = s(b, "model").ok_or("backdrop needs model (the shown model the hillside goes into)")?;
+            let from = s(b, "from").ok_or("backdrop needs from (where the two materials come from)")?;
+            let flat = s(b, "flat").ok_or("backdrop needs flat (the grass material's name in from)")?;
+            let cliff = s(b, "cliff").ok_or("backdrop needs cliff (the rock material's name in from)")?;
+            let ground_list = names(b.get("ground"));
+            let models = shown_models(app, ground_list.as_deref())?;
+            let g = ground_of(&models, &[])?;
+            let o = sc::BackdropOptions {
+                area: list2(b.get("area")),
+                cell: num(b, "cell").unwrap_or(1200.0),
+                tiers: num(b, "tiers").unwrap_or(3.0) as usize,
+                tier_height: num(b, "tier_height").unwrap_or(1800.0),
+                tier_width: num(b, "tier_width").unwrap_or(3500.0),
+                wander: num(b, "wander").unwrap_or(0.45),
+                ridge: num(b, "ridge").unwrap_or(4000.0),
+                depth: num(b, "depth").unwrap_or(18000.0),
+                sink: num(b, "sink").unwrap_or(60.0),
+                uv: num(b, "uv").unwrap_or(1500.0),
+                slope: num(b, "slope").unwrap_or(0.6),
+                seed: num(b, "seed").unwrap_or(1.0) as u64,
+            };
+            if o.area.len() < 3 {
+                return Err("backdrop needs area: [[x, z], ...] (3+ corners; leave the sea out)".into());
+            }
+            let tris = sc::backdrop(&g, &o);
+            if tris.is_empty() {
+                return Err("nothing to build: no empty ground inside the area".into());
+            }
+            if b.get("dry_run").and_then(|v| v.as_bool()) == Some(true) {
+                return Ok(json!({ "triangles": tris.len(), "dry_run": true }));
+            }
+            let flat_n = tris.iter().filter(|t| t.material == 0).count();
+            let used = add_to(app, rs, target, from, &[flat.to_string(), cliff.to_string()], &tris)?;
+            Ok(json!({ "model": target, "triangles": tris.len(), "flat": flat_n, "cliff": tris.len() - flat_n, "materials": used }))
+        }
+        "quads" => {
+            let target = s(b, "model").ok_or("quads needs model (the shown model the cards go into)")?;
+            let from = s(b, "from").ok_or("quads needs from (where the material comes from: a shown model, .bmd, or .arc / .arc:inner path)")?;
+            let mat = s(b, "material").ok_or("quads needs material (its name in from)")?;
+            let rep = pair(b, "repeat").unwrap_or((1.0, 1.0));
+            let col = b.get("color").and_then(|c| c.as_array()).map(|a| {
+                let g = |i: usize, d: f32| a.get(i).and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or(d);
+                [g(0, 1.0), g(1, 1.0), g(2, 1.0), g(3, 1.0)]
+            }).unwrap_or([1.0; 4]);
+            let list = b.get("quads").and_then(|q| q.as_array()).ok_or("quads needs quads: [[bottom-left, bottom-right, top-right, top-left], ...] (each [x, y, z])")?;
+            let mut tris = Vec::new();
+            for q in list {
+                let c: Vec<[f32; 3]> = q.as_array().map(|a| a.iter().filter_map(|p| v3(Some(p))).collect()).unwrap_or_default();
+                if c.len() != 4 {
+                    return Err("each quad needs 4 corners: bottom-left, bottom-right, top-right, top-left".into());
+                }
+                let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                let (e1, e2) = (sub(c[1], c[0]), sub(c[3], c[0]));
+                let mut n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+                let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+                n = [n[0] / l, n[1] / l, n[2] / l];
+                // v = 0 is the top of the picture
+                let uv = [[0.0, rep.1], [rep.0, rep.1], [rep.0, 0.0], [0.0, 0.0]];
+                for t in [[0usize, 1, 2], [0, 2, 3]] {
+                    tris.push(sc::Tri { material: 0, p: [c[t[0]], c[t[1]], c[t[2]]], n: [n; 3], c: [col; 3], uv: [uv[t[0]], uv[t[1]], uv[t[2]]] });
+                }
+            }
+            let used = add_to(app, rs, target, from, &[mat.to_string()], &tris)?;
+            Ok(json!({ "model": target, "cards": list.len(), "triangles": tris.len(), "material": used }))
+        }
         "material_import" => {
             let target = s(b, "model").ok_or("material_import needs model (the shown model to add it to)")?;
             let from = s(b, "from").ok_or("material_import needs from (a shown model, or a file: .bmd, or .arc / .arc:inner path)")?;

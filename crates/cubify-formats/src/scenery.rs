@@ -1202,3 +1202,205 @@ mod tests {
         }
     }
 }
+
+/// Options for `backdrop`: layered hillside grown out from the edge of the existing ground.
+#[derive(Debug, Clone)]
+pub struct BackdropOptions {
+    /// Corners of the area to build in (x, z); nothing is built outside it (keep the sea out of it).
+    pub area: Vec<[f32; 2]>,
+    pub cell: f32,
+    pub tiers: usize,
+    pub tier_height: f32,
+    pub tier_width: f32,
+    /// How much the tier lines wander (0 = straight, 1 = a whole tier width).
+    pub wander: f32,
+    /// Extra height that builds up slowly behind the last tier (the ridge).
+    pub ridge: f32,
+    pub depth: f32,
+    pub sink: f32,
+    pub uv: f32,
+    /// Faces whose normal points up more than this get the flat material, the rest the cliff material.
+    pub slope: f32,
+    pub seed: u64,
+}
+
+fn hash2(x: i64, z: i64, seed: u64) -> f32 {
+    let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (z as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ seed.wrapping_mul(0x1656_67B1_9E37_79F9);
+    h ^= h >> 31;
+    h = h.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    h ^= h >> 32;
+    (h & 0xFF_FFFF) as f32 / 16_777_215.0
+}
+
+/// Smooth value noise in 0..1 with cells of size `s`.
+fn vnoise(x: f32, z: f32, s: f32, seed: u64) -> f32 {
+    let (fx, fz) = (x / s, z / s);
+    let (ix, iz) = (fx.floor() as i64, fz.floor() as i64);
+    let (tx, tz) = (fx - ix as f32, fz - iz as f32);
+    let (sx, sz) = (tx * tx * (3.0 - 2.0 * tx), tz * tz * (3.0 - 2.0 * tz));
+    let a = hash2(ix, iz, seed) + (hash2(ix + 1, iz, seed) - hash2(ix, iz, seed)) * sx;
+    let b = hash2(ix, iz + 1, seed) + (hash2(ix + 1, iz + 1, seed) - hash2(ix, iz + 1, seed)) * sx;
+    a + (b - a) * sz
+}
+
+fn inside(poly: &[[f32; 2]], x: f32, z: f32) -> bool {
+    let mut c = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + n - 1) % n]);
+        if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0] {
+            c = !c;
+        }
+    }
+    c
+}
+
+/// Builds the backdrop: returns triangles with material 0 = flat (grass), 1 = cliff (rock).
+pub fn backdrop(g: &Ground, o: &BackdropOptions) -> Vec<Tri> {
+    if o.area.len() < 3 {
+        return Vec::new();
+    }
+    let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in &o.area {
+        x0 = x0.min(p[0]);
+        z0 = z0.min(p[1]);
+        x1 = x1.max(p[0]);
+        z1 = z1.max(p[1]);
+    }
+    let c = o.cell.max(100.0);
+    // one cell of margin so the edge of the existing ground is inside the grid
+    let (x0, z0) = (x0 - c, z0 - c);
+    let nx = ((x1 + c - x0) / c).ceil() as usize + 1;
+    let nz = ((z1 + c - z0) / c).ceil() as usize + 1;
+    let at = |i: usize, j: usize| (x0 + i as f32 * c, z0 + j as f32 * c);
+    let idx = |i: usize, j: usize| j * nx + i;
+    let mut ground: Vec<Option<f32>> = vec![None; nx * nz];
+    for j in 0..nz {
+        for i in 0..nx {
+            let (x, z) = at(i, j);
+            ground[idx(i, j)] = g.top(x, z);
+        }
+    }
+    // distance to the existing ground (chamfer) and the height of the nearest ground point
+    let big = f32::MAX / 4.0;
+    let mut dist = vec![big; nx * nz];
+    let mut h0 = vec![0.0f32; nx * nz];
+    for k in 0..nx * nz {
+        if let Some(h) = ground[k] {
+            dist[k] = 0.0;
+            h0[k] = h;
+        }
+    }
+    let d1 = c;
+    let d2 = c * std::f32::consts::SQRT_2;
+    for pass in 0..2 {
+        let js: Vec<usize> = if pass == 0 { (0..nz).collect() } else { (0..nz).rev().collect() };
+        let is: Vec<usize> = if pass == 0 { (0..nx).collect() } else { (0..nx).rev().collect() };
+        let nb: [(i64, i64, f32); 4] = if pass == 0 { [(-1, 0, d1), (0, -1, d1), (-1, -1, d2), (1, -1, d2)] } else { [(1, 0, d1), (0, 1, d1), (1, 1, d2), (-1, 1, d2)] };
+        for &j in &js {
+            for &i in &is {
+                let k = idx(i, j);
+                for (di, dj, w) in nb {
+                    let (ii, jj) = (i as i64 + di, j as i64 + dj);
+                    if ii < 0 || jj < 0 || ii >= nx as i64 || jj >= nz as i64 {
+                        continue;
+                    }
+                    let kk = idx(ii as usize, jj as usize);
+                    if dist[kk] + w < dist[k] {
+                        dist[k] = dist[kk] + w;
+                        h0[k] = h0[kk];
+                    }
+                }
+            }
+        }
+    }
+    // heights
+    let mut y = vec![0.0f32; nx * nz];
+    let tw = o.tier_width.max(c);
+    for j in 0..nz {
+        for i in 0..nx {
+            let k = idx(i, j);
+            let (x, z) = at(i, j);
+            if let Some(h) = ground[k] {
+                y[k] = h - o.sink;
+                continue;
+            }
+            // the distance, made to wander so the tier lines are never straight
+            let wn = (vnoise(x, z, tw * 1.7, o.seed) - 0.5) * 2.0 + (vnoise(x, z, tw * 0.6, o.seed + 7) - 0.5) * 0.8;
+            let d = (dist[k] + wn * o.wander * tw).max(0.0);
+            let t = d / tw;
+            let tier = t.floor();
+            let frac = t - tier;
+            // flat bench for the first part of each tier, then a steep rise to the next
+            let r = ((frac - 0.45) / 0.4).clamp(0.0, 1.0);
+            let step = r * r * (3.0 - 2.0 * r);
+            let mut lift = 0.0;
+            for n in 0..o.tiers {
+                let hn = o.tier_height * (0.75 + 0.5 * hash2(n as i64, (x / (tw * 3.0)).floor() as i64, o.seed + 3));
+                if (n as f32) < tier {
+                    lift += hn;
+                } else if n as f32 == tier {
+                    lift += hn * step;
+                }
+            }
+            let past = (d - tw * o.tiers as f32).max(0.0);
+            let ridge = o.ridge * (1.0 - (-past / (tw * 1.5)).exp());
+            let bumps = (vnoise(x, z, tw * 0.8, o.seed + 11) - 0.5) * o.tier_height * 0.35;
+            y[k] = h0[k] - o.sink + lift + ridge + bumps * (d / tw).min(1.0);
+        }
+    }
+    let p = |i: usize, j: usize| {
+        let (x, z) = at(i, j);
+        [x, y[idx(i, j)], z]
+    };
+    let nrm = |i: usize, j: usize| {
+        let i0 = i.saturating_sub(1);
+        let i1 = (i + 1).min(nx - 1);
+        let j0 = j.saturating_sub(1);
+        let j1 = (j + 1).min(nz - 1);
+        let dx = (y[idx(i1, j)] - y[idx(i0, j)]) / ((i1 - i0).max(1) as f32 * c);
+        let dz = (y[idx(i, j1)] - y[idx(i, j0)]) / ((j1 - j0).max(1) as f32 * c);
+        let l = (dx * dx + 1.0 + dz * dz).sqrt();
+        [-dx / l, 1.0 / l, -dz / l]
+    };
+    let mut out = Vec::new();
+    for j in 0..nz - 1 {
+        for i in 0..nx - 1 {
+            let ks = [idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1)];
+            if ks.iter().all(|&k| ground[k].is_some()) {
+                continue;
+            }
+            let (cx, cz) = at(i, j);
+            let (mx, mz) = (cx + c * 0.5, cz + c * 0.5);
+            if !inside(&o.area, mx, mz) {
+                continue;
+            }
+            if ks.iter().all(|&k| ground[k].is_none() && dist[k] > o.depth) {
+                continue;
+            }
+            let q = [p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1)];
+            let n = [nrm(i, j), nrm(i + 1, j), nrm(i + 1, j + 1), nrm(i, j + 1)];
+            // wound so the face looks up: (0, 3, 2) and (0, 2, 1) for x right, z down the rows
+            for t in [[0usize, 3, 2], [0, 2, 1]] {
+                let (a, b, cc) = (q[t[0]], q[t[1]], q[t[2]]);
+                let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let e2 = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
+                let fnm = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+                let fl = (fnm[0] * fnm[0] + fnm[1] * fnm[1] + fnm[2] * fnm[2]).sqrt().max(1e-6);
+                let up = fnm[1] / fl;
+                let mat = if up.abs() >= o.slope { 0 } else { 1 };
+                let uv = |v: [f32; 3]| -> [f32; 2] {
+                    if mat == 0 {
+                        [v[0] / o.uv, v[2] / o.uv]
+                    } else if (fnm[0] / fl).abs() > (fnm[2] / fl).abs() {
+                        [v[2] / o.uv, -v[1] / o.uv]
+                    } else {
+                        [v[0] / o.uv, -v[1] / o.uv]
+                    }
+                };
+                out.push(Tri { material: mat, p: [a, b, cc], n: [n[t[0]], n[t[1]], n[t[2]]], c: [[1.0; 4]; 3], uv: [uv(a), uv(b), uv(cc)] });
+            }
+        }
+    }
+    out
+}

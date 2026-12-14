@@ -118,7 +118,7 @@ fn v3(p: [f32; 3]) -> Value {
 fn camera_json(c: &Camera) -> Value {
     json!({
         "eye": v3(c.eye()), "look_at": v3(c.target),
-        "yaw": r1(c.yaw.to_degrees()), "pitch": r1(c.pitch.to_degrees()), "distance": r1(c.distance), "fov": r1(c.fovy.to_degrees()), "ortho": c.ortho,
+        "yaw": r1(c.yaw.to_degrees()), "pitch": r1(c.pitch.to_degrees()), "distance": r1(c.distance), "fov": r1(c.fovy.to_degrees()), "ortho": c.ortho, "fly_speed": r1(c.fly_speed),
     })
 }
 
@@ -144,6 +144,9 @@ fn apply_camera(c: &mut Camera, b: &Value) -> Result<(), String> {
     }
     if let Some(f) = num(b, "fov") {
         c.fovy = f.clamp(5.0, 150.0).to_radians();
+    }
+    if let Some(v) = num(b, "fly_speed") {
+        c.fly_speed = v.clamp(crate::camera::FLY_SPEED_RANGE.0, crate::camera::FLY_SPEED_RANGE.1);
     }
     Ok(())
 }
@@ -301,7 +304,7 @@ fn snapshot(app: &mut App, rs: &RenderState, link: &Link, id: &str, b: &Value, i
         .map(|a| a.iter().filter_map(|t| Some((t.get("text").and_then(|s| s.as_str()).unwrap_or("").to_string(), f32s::<3>(t.get("pos"))?))).collect())
         .unwrap_or_default();
     let fe = crate::frame_env_full(&app.env, &app.cols, &mut app.wsim, app.view.as_ref(), &app.camera, [w, h]);
-    let mut look = fe.look(&app.env, &app.camera, !app.hide_sky, !app.no_bloom, &app.btis, app.player.cloud);
+    let mut look = fe.look(&app.env, &app.camera, !app.hide_sky, !app.no_bloom, &app.btis, app.player.cloud, app.player.kumo);
     look.grid = (!app.create.hide_grid).then(|| crate::create::grid_lines(&app.camera));
     let view = app.view.as_mut().ok_or("nothing is open")?;
     let px = view.render_image(rs, [w, h], &look);
@@ -342,7 +345,7 @@ fn sheet(app: &mut App, rs: &RenderState, link: &Link, id: &str, b: &Value, imag
             return Err(format!("view {}: {e}", i + 1));
         }
         let fe = crate::frame_env_full(&app.env, &app.cols, &mut app.wsim, app.view.as_ref(), &cam, [cw, ch]);
-        let mut look = fe.look(&app.env, &cam, !app.hide_sky, !app.no_bloom, &app.btis, app.player.cloud);
+        let mut look = fe.look(&app.env, &cam, !app.hide_sky, !app.no_bloom, &app.btis, app.player.cloud, app.player.kumo);
         look.grid = (!app.create.hide_grid).then(|| crate::create::grid_lines(&cam));
         let view = app.view.as_mut().ok_or("nothing is open")?;
         let px = view.render_image(rs, [cw, ch], &look);
@@ -464,6 +467,22 @@ fn set_env(app: &mut App, b: &Value) -> Res {
     if let Some(v) = flag("fog") {
         e.fog = v;
     }
+    let fog_start = num(b, "fog_start");
+    let fog_end = num(b, "fog_end");
+    let mut fog_changed = None;
+    if fog_start.is_some() || fog_end.is_some() {
+        if let (Some(a), Some(z)) = (fog_start, fog_end) {
+            if z <= a {
+                return Err("fog_end must be further than fog_start".into());
+            }
+        }
+        let only: Option<Vec<usize>> = b.get("palettes").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as usize)).collect());
+        let n = e.set_fog(fog_start, fog_end, only.as_deref());
+        if n == 0 {
+            return Err("no stage file with palettes is open (open the STG_00.arc)".into());
+        }
+        fog_changed = Some(n);
+    }
     if let Some(v) = flag("sunmoon") {
         e.sunmoon = v;
     }
@@ -525,6 +544,8 @@ fn set_env(app: &mut App, b: &Value) -> Res {
         "stage": e.stage.as_ref().map(|s| s.name.clone()), "stage_name": e.stage_name, "rooms": e.rooms.keys().collect::<Vec<_>>(),
         "hour": e.hour, "pat": e.pat, "layer": e.layer, "room": e.room, "fog": e.fog, "sunmoon": e.sunmoon, "twilight": e.twilight,
         "has_sun": e.has_sun, "sky": !app.hide_sky, "bloom": !app.no_bloom,
+        "fog_changed_palettes": fog_changed,
+        "fog_table": e.fog_table().iter().map(|(t, i, a, z)| json!({"chunk": t, "palette": i, "start": a, "end": z})).collect::<Vec<_>>(),
         "state": st.map(|s| json!({ "palettes": s.pids, "ratio": s.ratio, "psel": s.psel, "fog": [s.p.fog_start_z, s.p.fog_end_z],
             "fog_col": s.p.fog_col, "actor_amb": s.p.actor_amb_col, "bg_amb0": s.p.bg_amb_col[0], "sun_light": s.p.plight[0],
             "sky_col": s.s.as_ref().map(|v| v.sky_col) })),

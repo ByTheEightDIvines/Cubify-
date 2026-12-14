@@ -18,11 +18,13 @@ pub struct Player {
     pub speed: f32,
     pub list: Vec<Anim>,
     pub cloud: [f32; 2],
+    /// The sky clouds' scroll (vrbox_kumo: material 0 tex 0 / 1, material 1 tex 0 / 1), as the game's d_a_vrbox2 moves them.
+    pub kumo: [f32; 4],
 }
 
 impl Default for Player {
     fn default() -> Self {
-        Self { playing: false, frame: 0.0, speed: 1.0, list: Vec::new(), cloud: [0.0, 0.0] }
+        Self { playing: false, frame: 0.0, speed: 1.0, list: Vec::new(), cloud: [0.0, 0.0], kumo: [0.0; 4] }
     }
 }
 

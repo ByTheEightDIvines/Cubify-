@@ -91,6 +91,7 @@ pub struct Look<'a> {
     pub sky: Option<&'a crate::sky::SkyState>,
     pub bloom: Option<crate::bloom::Params>,
     pub cloud: [f32; 2],
+    pub kumo: [f32; 4],
     pub fx_sky: Vec<crate::fx::FxBatch>,
     pub fx_world: Vec<crate::fx::FxBatch>,
     pub btis: &'a HashMap<String, gxtex::Texture>,
@@ -720,6 +721,11 @@ impl Viewport {
                                     _ => srt.ty = *v,
                                 }
                             }
+                        }
+                    }
+                    if let Kind::Sky(part) = &gm.kind {
+                        if part == "kumo" && ti < 2 && m.index < 2 {
+                            srt.tx += look.kumo[m.index * 2 + ti];
                         }
                     }
                     let n = m.name.as_bytes();

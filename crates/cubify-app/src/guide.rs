@@ -58,9 +58,11 @@ pub const PAGES: &[Page] = &[
                 ("Right- or middle-drag", "Pan"),
                 ("Wheel", "Zoom"),
                 ("Double-click", "Orbit round the point you clicked"),
-                ("W A S D, Q / E", "Fly around a map (Shift = faster)"),
+                ("W A S D, Q / E", "Fly around a map (Shift = 3x faster)"),
+                ("Right-button + wheel", "Fly faster or slower (like Blender's fly mode)"),
                 ("F", "Frame everything"),
             ]),
+            Text("How fast you fly is set by Fly speed under the View tab's tools (game units a second; Link is 163 tall). Reset puts it back to 3000."),
             Text("The number pad works like Blender's:"),
             Keys(&[
                 ("Numpad 1 / 3 / 7", "Front / side / top view (Ctrl = the opposite side)"),
@@ -80,8 +82,8 @@ pub const PAGES: &[Page] = &[
             Text("The right-hand panel of the View tab is where you look things over."),
             Keys(&[
                 ("Picked", "Click any piece in the view to see its model, material and texture. Hide it, show only it, or frame it. Its Backface Culling box (like Blender's, per material) hides the material's back sides; off, both sides draw."),
-                ("Time and weather", "Change the hour, the weather and the room's lighting, just like in the game."),
-                ("Animations", "Play, pause and scrub through animations. ▶ on a row plays that one on the picked model (or the one already playing), in place of the one before."),
+                ("Time and weather", "Change the hour, the weather and the room's lighting, just like in the game. Fog distance sets where the stage's fog starts and where it is fully thick, for every time of day and weather; Set writes it into the stage file and it is saved with the stage archive."),
+                ("Animations", "Play, pause and scrub through animations. ▶ on a row plays that one on the picked model (or the one already playing), in place of the one before. A stage's and room's own texture animations (water, the sun, scrolling ground) start playing as soon as they open, and the sky's clouds drift with the room's wind, as in the game."),
                 ("Placements", "The actors and objects a stage places: look at them, move them, copy or add new ones. Placement files exports the .dzs / .dzr with your edits, or sends it to your .dusk."),
                 ("Save", "Write your changes back into the archives they came from."),
             ]),
@@ -492,6 +494,7 @@ pub const PAGES: &[Page] = &[
             Text("If it says it can't find the Claude app's settings, open the Claude app's settings, find Local MCP servers and click Edit config. Copy that file's path and type mcp install followed by the path in quotes."),
             Text("Type help in the console for every command. mcp status shows what's connected and mcp remove takes it out again."),
             Text("The assistant has the same control you have: it can take a picture of the whole window and use the mouse (click, double-click, drag, scroll, with Shift/Ctrl/Alt) and the keyboard (hotkeys and typing) on it, plus exact commands for selection, moves and collision. You see everything it does as it happens."),
+            Text("It also has map-building commands of its own: backdrop grows layered hillside out from the edge of a map (tiers of benches and rises up to a tall ridge, grass on the flats and rock on the faces, no collision) to close off what the player sees, and quads lays flat cards with a game material by their corners (mist walls, far mountain cards, outline strips)."),
         ],
     },
     Page {

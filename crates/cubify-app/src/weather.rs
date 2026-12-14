@@ -278,7 +278,7 @@ pub struct WeatherSet {
     pub inn_rain: Option<([f64; 4], bool)>,
 }
 
-fn wind_target(env: &Env) -> (V3, f64) {
+pub(crate) fn wind_target(env: &Env) -> (V3, f64) {
     let (mut dir, mut lvl) = (0u32, 0u32);
     if let Some(rm) = env.rooms.get(&env.room) {
         let c = &rm.chunks;

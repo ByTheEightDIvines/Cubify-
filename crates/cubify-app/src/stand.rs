@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn camera_round_trip_and_alignment() {
         let st = StandState { actor: Some("a".into()), pos: [100.0, 5.0, -40.0], yaw: 0.7, ..Default::default() };
-        let c = Camera { target: [10.0, 20.0, 30.0], yaw: 0.3, pitch: 0.2, distance: 150.0, fovy: 0.9, ortho: false };
+        let c = Camera { target: [10.0, 20.0, 30.0], yaw: 0.3, pitch: 0.2, distance: 150.0, fovy: 0.9, ortho: false, fly_speed: 3000.0 };
         let back = to_world(&st, &to_model(&st, &c));
         for k in 0..3 {
             assert!((back.target[k] - c.target[k]).abs() < 1e-3);
