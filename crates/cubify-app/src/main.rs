@@ -26,6 +26,8 @@ mod coledit;
 mod dzexport;
 mod crashlog;
 mod replace;
+mod editor;
+mod newarc;
 mod uictl;
 mod colview;
 mod commands;
@@ -596,6 +598,42 @@ impl App {
         export::write(&scene, path)
     }
 
+    /// What's open in Cubify, for the .dusk window's Add from Cubify….
+    fn dusk_items(&mut self) {
+        let n = self.archives.iter().map(|(_, a)| a.files.len()).sum::<usize>() + self.imports.len() + self.edited_models.len();
+        if self.dusk.items.len() == n {
+            return;
+        }
+        let mut items = Vec::with_capacity(n);
+        for (k, imp) in self.imports.iter().enumerate() {
+            items.push((format!("Imported: {}", imp.name), dusk::Loc::Import(k)));
+        }
+        let mut edited: Vec<&String> = self.edited_models.keys().collect();
+        edited.sort();
+        for name in edited {
+            items.push((format!("Edited: {name}"), dusk::Loc::Edited(name.clone())));
+        }
+        for (ai, (an, a)) in self.archives.iter().enumerate() {
+            for (fi, f) in a.files.iter().enumerate() {
+                items.push((format!("{an}: {}", f.path), dusk::Loc::Arc(ai, fi)));
+            }
+        }
+        self.dusk.items = items;
+    }
+
+    fn dusk_add(&mut self, loc: dusk::Loc) {
+        let got = match &loc {
+            dusk::Loc::Import(k) if *k < self.imports.len() => importer::current(self, *k).map(|b| (self.imports[*k].name.clone(), b)),
+            dusk::Loc::Edited(n) => self.edited_models.get(n).cloned().map(|b| (n.clone(), b)).ok_or_else(|| format!("{n} is no longer open")),
+            dusk::Loc::Arc(ai, fi) => self.archives.get(*ai).and_then(|(_, a)| a.files.get(*fi)).map(|f| (f.path.clone(), yaz0::decompress_if_needed(&f.data).unwrap_or_else(|_| f.data.clone()))).ok_or_else(|| "that file is no longer open".to_string()),
+            _ => Err("that model is no longer open".to_string()),
+        };
+        match got {
+            Ok((name, bytes)) => self.dusk.add_bytes(&name, bytes),
+            Err(e) => self.dusk.status = e,
+        }
+    }
+
     fn say(&mut self, s: String) {
         self.status = s.clone();
         self.log.push(s);
@@ -782,7 +820,13 @@ impl eframe::App for App {
             });
         });
 
+        if self.dusk.open {
+            self.dusk_items();
+        }
         self.dusk.show(ctx);
+        if let Some(loc) = self.dusk.picked.take() {
+            self.dusk_add(loc);
+        }
         replace::find_window(self, ctx);
         help::window(self, ctx);
         self.themes.maker(ctx);

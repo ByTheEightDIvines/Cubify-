@@ -31,6 +31,9 @@ pub struct Replace {
     pub anim_arcs: Vec<PathBuf>,
     pub anims: Vec<String>,
     pub warnings: Vec<String>,
+    /// Custom animations: each replaces the vanilla file with the same name (vanilla code loads files by name or number).
+    pub custom: bool,
+    pub custom_anims: Vec<(String, Vec<u8>)>,
 }
 
 #[derive(Default)]
@@ -276,7 +279,7 @@ pub fn start(app: &mut App, i: usize, arc: &Path, member: Option<&str>) -> Resul
     };
     let member = models[chosen].0.clone();
     crate::importer::match_to(app, i, arc.to_path_buf(), models, chosen, 0);
-    app.imports[i].replace = Some(Replace { arc: arc.to_path_buf(), member: member.clone(), weighted: false, anim_arcs: vec![arc.to_path_buf()], anims: vec![], warnings: vec![] });
+    app.imports[i].replace = Some(Replace { arc: arc.to_path_buf(), member: member.clone(), weighted: false, anim_arcs: vec![arc.to_path_buf()], anims: vec![], warnings: vec![], custom: false, custom_anims: vec![] });
     Ok(format!("{} will replace {member} in {}", app.imports[i].name, arc.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))
 }
 
@@ -514,12 +517,77 @@ pub fn save_copy(app: &App, i: usize, out: &Path) -> Result<String, String> {
     let arc = rarc::read(&data).map_err(|e| e.to_string())?;
     let mut rep = std::collections::HashMap::new();
     rep.insert(r.member.clone(), bytes);
+    if r.custom {
+        for ((_, b), t) in r.custom_anims.iter().zip(custom_targets(r)) {
+            if let Some((p, _, member)) = t.filter(|t| t.0 == r.arc) {
+                let _ = p;
+                rep.insert(member, b.clone());
+            }
+        }
+    }
     let outb = rarc::write(&arc, &rep).map_err(|e| e.to_string())?;
     if out.canonicalize().ok() == r.arc.canonicalize().ok() {
         return Err("that is the archive from your dump: save the copy somewhere else (the dump is never overwritten)".into());
     }
     std::fs::write(out, &outb).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(format!("Saved {} with only {} replaced", out.display(), r.member))
+}
+
+/// Where each custom animation goes: the vanilla file with its name in the replaced archive or an animations archive
+/// (archive path, its root folder, the file's path in it). None = no vanilla file has that name.
+fn custom_targets(r: &Replace) -> Vec<Option<(PathBuf, String, String)>> {
+    let mut arcs: Vec<(PathBuf, rarc::Archive)> = Vec::new();
+    for p in std::iter::once(&r.arc).chain(r.anim_arcs.iter()) {
+        if arcs.iter().any(|(q, _)| q == p) {
+            continue;
+        }
+        if let Ok(a) = std::fs::read(p).map_err(|e| e.to_string()).and_then(|raw| rarc::read(&raw).map_err(|e| e.to_string())) {
+            arcs.push((p.clone(), a));
+        }
+    }
+    r.custom_anims
+        .iter()
+        .map(|(n, _)| {
+            arcs.iter().find_map(|(p, a)| {
+                let names: Vec<String> = a.files.iter().map(|f| f.path.clone()).collect();
+                crate::duskkind::find_member(&names, n).map(|m| (p.clone(), rarc::root_name(a), m.clone()))
+            })
+        })
+        .collect()
+}
+
+/// The warnings for a replacement: Link's fixed materials, the vanilla material order (when not locked), custom
+/// animations. They only warn.
+pub fn checks(app: &App, i: usize) -> Vec<String> {
+    let Some(r) = app.imports[i].replace.as_ref() else { return vec![] };
+    let imp = &app.imports[i];
+    let mut out = crate::editor::warnings(imp);
+    let b = match crate::importer::current(app, i).and_then(|d| bmd::read(&d, &imp.name).map_err(|e| e.to_string())) {
+        Ok(b) => b,
+        Err(e) => return vec![format!("the model couldn't be read for the checks: {e}")],
+    };
+    out.extend(cubify_formats::fit::link_problems(&r.member, &b));
+    if !imp.edit.lock.on {
+        if let Some(vb) = vanilla_bytes(app, i).and_then(|v| bmd::read(&v, &r.member).ok()) {
+            let short = r.member.rsplit('/').next().unwrap_or(&r.member).to_string();
+            out.extend(cubify_formats::fit::order_problems(&b, &vb, &short));
+        }
+    }
+    if r.custom {
+        if r.custom_anims.is_empty() {
+            out.push("Choose animations is picked but none were added: the vanilla animations play as they are.".into());
+        }
+        for ((n, bytes), t) in r.custom_anims.iter().zip(custom_targets(r)) {
+            if t.is_none() {
+                out.push(format!("{n}: no vanilla file has this name in the replaced archive or the animation archives, so the vanilla code never loads it. Rename it to the file it replaces (or add the archive it's in with Animations from which .arc?)."));
+            }
+            match crate::newarc::read_anim(n, bytes) {
+                Ok(a) => out.extend(cubify_formats::fit::anim_problems(&b, &a, n)),
+                Err(e) => out.push(e),
+            }
+        }
+    }
+    out
 }
 
 /// Step 7b: into the .dusk as a single-file replacement inside the game's archive.
@@ -532,11 +600,31 @@ pub fn to_dusk(app: &mut App, i: usize) -> Result<String, String> {
     let dest = crate::duskkind::inside_dest(crate::duskkind::Kind::Models, &r.arc, &rarc::root_name(&arc), &r.member);
     app.dusk.project.files.retain(|e| e.dest != dest);
     app.dusk.project.files.push(crate::dusk::Entry::new(dest.clone(), crate::dusk::Source::Bytes(Arc::new(bytes))));
+    let mut anims = 0;
+    if r.custom {
+        for ((n, b), t) in r.custom_anims.iter().zip(custom_targets(&r)) {
+            if let Some((p, root, member)) = t {
+                let d = crate::duskkind::inside_dest(crate::duskkind::Kind::Models, &p, &root, &member);
+                app.dusk.project.files.retain(|e| e.dest != d);
+                let mut e = crate::dusk::Entry::new(d, crate::dusk::Source::Bytes(Arc::new(b.clone())));
+                e.custom = true;
+                let _ = n;
+                app.dusk.project.files.push(e);
+                anims += 1;
+            }
+        }
+    }
     if !app.dusk.project.kinds.contains(&crate::duskkind::Kind::Models) {
         app.dusk.project.kinds.push(crate::duskkind::Kind::Models);
     }
     app.dusk.open = true;
-    Ok(format!("{dest} added to the .dusk (only that file is swapped in game)"))
+    let warn = checks(app, i);
+    let n = warn.len();
+    if let Some(rr) = app.imports[i].replace.as_mut() {
+        rr.warnings = warn;
+    }
+    let a = if anims > 0 { format!(" and {anims} animations") } else { String::new() };
+    Ok(format!("{dest}{a} added to the .dusk (only those files are swapped in game){}", if n > 0 { format!(", with {n} warnings (below)") } else { String::new() }))
 }
 
 pub fn set_tune(app: &mut App, i: usize, b: &Value) -> Result<(), String> {
@@ -725,6 +813,38 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize) {
                 act = Some("anims");
             }
         });
+        ui.label(egui::RichText::new("Custom animations").strong());
+        ui.colored_label(th.text_dim, "Asked because the vanilla code loads its animations by file name or number: yours must take the name of the vanilla file each one replaces.");
+        let mut custom = r.custom;
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut custom, false, "No custom animations").on_hover_text("The vanilla animations play as they are");
+            ui.radio_value(&mut custom, true, "Choose animations").on_hover_text("Each replaces the vanilla file with the same name (in this archive or an animations archive)");
+        });
+        if custom != r.custom {
+            if let Some(rr) = app.imports[i].replace.as_mut() {
+                rr.custom = custom;
+            }
+        }
+        if custom {
+            let loaded = crate::newarc::loaded_anims(app);
+            let picked = match app.imports[i].replace.as_mut() {
+                Some(rr) => crate::newarc::anim_list(ui, &th, ("replace_anims", i), &loaded, &mut rr.custom_anims),
+                None => None,
+            };
+            if let Some((ai, fi)) = picked {
+                if let Some(f) = app.archives.get(ai).and_then(|(_, a)| a.files.get(fi)) {
+                    let data = yaz0::decompress_if_needed(&f.data).unwrap_or_else(|_| f.data.clone());
+                    let n = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
+                    if let Some(rr) = app.imports[i].replace.as_mut() {
+                        rr.custom_anims.push((n, data));
+                    }
+                }
+            }
+            ui.colored_label(th.text_dim, "Link's animations are in other archives: add the one they're in with Animations from which .arc? so names can be matched there.");
+        }
+        if theme::button(ui, &th, "Check", "Link's material flag, the vanilla material order and the custom animations (nothing is blocked)", false, true).clicked() {
+            act = Some("check");
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Stress pose:");
             for k in ["bend", "twist", "spread", "rest"] {
@@ -779,6 +899,14 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize) {
             rfd::FileDialog::new().set_file_name(n).add_filter("Archive", &["arc"]).save_file().map(|p| save_copy(app, i, &p))
         }
         Some("dusk") => Some(to_dusk(app, i)),
+        Some("check") => {
+            let w = checks(app, i);
+            let n = w.len();
+            if let Some(rr) = app.imports[i].replace.as_mut() {
+                rr.warnings = w;
+            }
+            Some(Ok(if n == 0 { "No warnings.".to_string() } else { format!("{n} warnings (below)") }))
+        }
         _ => None,
     };
     if let Some(r) = r {

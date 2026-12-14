@@ -48,14 +48,25 @@ from other programs, puts them where the game expects them, and packs everything
 - **Find in dump**: find a game archive by name or by your model's shape. Set the dump folder once and it's
   remembered
 - Save as `.bmd`, as a copy of the archive with only your model swapped, or send it to a `.dusk` as a single-file
-  replacement
+  replacement, with custom animations that take the names of the vanilla files they replace
+- **Meshes, materials & textures**: names and assignments as in Blender (a mesh takes its Blender object's name),
+  rename them, give each mesh a material and each material a texture, including pictures from your PC. Warns about
+  Blender's `.001` names and anything that can't match Blender exactly
+- **Lock to vanilla materials** (like SuperBMD's materials file): the vanilla model's own materials and textures, in
+  its order, with each of your meshes given one of them, because vanilla actor code finds materials by number
+- **Link material flag**: the material numbers Link's code uses on every outfit (Kmdl `al`, Zmdl `zl`, Mmdl `ml`,
+  Bmdl `bl`, the hats, hands and wolf), shown in the Link auto-rigger with a warning for anything that would crash
+- **Add to .dusk as a new archive**: say whose code loads it (your own actor or a vanilla actor's), where its
+  animations come from (none, your own files, or a vanilla archive's) and which folder (`bmdr` or the warp-in
+  `bmwr`); each choice has its checks. Save a **material map** (material, texture and file numbers) for your actor
+  code. Every check only warns: Help → **Checks & flags** lists them all
 
 **Ship it**
 - **Model checklist**: every `.bmd` Cubify saves is checked for problems that crash, freeze or break the game (draw matrix order, repeated materials, indirect textures, unbound texture slots, missing alpha tests, flat shading, backfaced normals, duplicate textures, bounding boxes) and fixed before it's written
-- **Dusklight mod builder**: tick what kind of mod you're making and each file goes to the right place in the `.dusk`.
-  Game files are replaced one file at a time, inside the game's own archive, and every file's place is checked
-  against your dump before building. Whole archives are only for adding **new** archives to the game: Cubify
-  refuses one with the same name as a game archive
+- **Dusklight mod builder**: what kind of mod you're making suggests a path for each file in the `.dusk`; change or
+  clear it as you like. Add anything from your PC or open in Cubify (**Add from Cubify…**). Game files are replaced
+  one file at a time, inside the game's own archive, and every file's place is checked against your dump before
+  building. Whole archives are meant for adding **new** archives: one with a game archive's name gets a warning
 - **Stage placements in a mod**: edit a stage's actors, objects, chests, spawn points and doors, then export the
   changed `.dzs` / `.dzr` on its own or send it to the `.dusk` as a single-file replacement
 - **Game dump**: set your extracted game files once (top bar → **Game dump…**, or in the mod builder) and every

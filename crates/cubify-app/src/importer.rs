@@ -20,6 +20,10 @@ pub struct Imported {
     pub bytes: Vec<u8>,
     pub vanilla: Option<Pick>,
     pub replace: Option<crate::replace::Replace>,
+    /// Names, assignments and the lock to vanilla materials (the Meshes, materials & textures part).
+    pub edit: crate::editor::Edit,
+    /// The Add to .dusk as a new archive choices.
+    pub newarc: crate::newarc::NewArc,
 }
 
 /// Fine-tuning on top of a vanilla match: move, turn (degrees, X then Y then Z) and scale (per axis; a negative X
@@ -130,6 +134,7 @@ pub fn decode(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 fn build(imp: &mut Imported) -> Result<(), String> {
+    crate::editor::prepare(imp);
     let mut place = imp.place;
     let mut skeleton = None;
     let mut extra = Vec::new();
@@ -155,8 +160,18 @@ fn build(imp: &mut Imported) -> Result<(), String> {
             extra.push("keeping the import's own skeleton (the game's animations may twist it)".into());
         }
     }
-    let (bytes, mut notes) = import::to_bmd_on(&imp.scene, place, skeleton).map_err(|e| e.to_string())?;
-    let (bytes, report) = crate::shape::ship(bytes, None)?;
+    let vanilla_bytes = imp.vanilla.as_ref().map(|p| p.models[p.chosen].1.clone());
+    let (bytes, mut notes, original) = match vanilla_bytes.filter(|_| imp.edit.lock.on) {
+        Some(vb) => {
+            let (b, n) = crate::editor::build_locked(&imp.scene, place, skeleton, &imp.edit.lock, &vb)?;
+            (b, n, Some(vb))
+        }
+        None => {
+            let (b, n) = import::to_bmd_on(&imp.scene, place, skeleton).map_err(|e| e.to_string())?;
+            (b, n, None)
+        }
+    };
+    let (bytes, report) = crate::shape::ship(bytes, original.as_deref())?;
     imp.bytes = bytes;
     extra.append(&mut notes);
     imp.notes = extra;
@@ -179,7 +194,7 @@ pub fn open(app: &mut App, path: &Path, raw: &[u8]) -> Result<String, String> {
         k += 1;
     }
     let place = scene.default_place();
-    let mut imp = Imported { name: name.clone(), source: path.to_path_buf(), scene: Arc::new(scene), place, fit: LINK_HEIGHT, notes: Vec::new(), report: String::new(), bytes: Vec::new(), vanilla: None, replace: None };
+    let mut imp = Imported { name: name.clone(), source: path.to_path_buf(), scene: Arc::new(scene), place, fit: LINK_HEIGHT, notes: Vec::new(), report: String::new(), bytes: Vec::new(), vanilla: None, replace: None, edit: Default::default(), newarc: Default::default() };
     build(&mut imp)?;
     let tris: usize = imp.scene.meshes.iter().map(|m| m.tris.len()).sum();
     let msg = format!(
@@ -261,10 +276,7 @@ pub(crate) fn current(app: &App, i: usize) -> Result<Vec<u8>, String> {
 }
 
 fn arc_bytes(app: &App, i: usize) -> Result<(String, Vec<u8>), String> {
-    let bytes = current(app, i)?;
-    let name = app.imports[i].name.to_ascii_lowercase();
-    let stem = name.trim_end_matches(".bmd").to_string();
-    let arc = cubify_formats::rarc::build(&stem, &[(format!("bmdr/{name}"), bytes)]).map_err(|e| e.to_string())?;
+    let (stem, arc, _) = crate::newarc::archive(app, i)?;
     Ok((stem, arc))
 }
 
@@ -368,10 +380,13 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 if theme::button(ui, &th, "Save .arc…", "Save it in a new archive (the model in bmdr/), ready for the game", false, true).clicked() {
                     act = Some((i, "arc"));
                 }
-                if theme::button(ui, &th, "Add to .dusk as a new archive", "Put it in the .dusk as a NEW archive (overlay/res/Object/). To replace a game model, use Replace in archive below", false, true).clicked() {
-                    act = Some((i, "dusk"));
-                }
             });
+            if act.is_none() {
+                crate::editor::panel(app, ui, i, edited);
+            }
+            if act.is_none() {
+                crate::newarc::panel(app, ui, i);
+            }
             if act.is_none() {
                 crate::replace::panel(app, ui, i);
             }
@@ -431,19 +446,6 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                         };
                         app.say(msg);
                     }
-                }
-                Err(e) => app.say(e),
-            },
-            "dusk" => match arc_bytes(app, i) {
-                Ok((stem, arc)) => {
-                    let dest = format!("overlay/res/Object/{stem}.arc");
-                    app.dusk.project.files.retain(|e| e.dest != dest);
-                    app.dusk.project.files.push(crate::dusk::Entry::new(dest.clone(), crate::dusk::Source::Bytes(Arc::new(arc))));
-                    if !app.dusk.project.kinds.contains(&crate::duskkind::Kind::Models) {
-                        app.dusk.project.kinds.push(crate::duskkind::Kind::Models);
-                    }
-                    app.dusk.open = true;
-                    app.say(format!("{dest} added to the .dusk (change its path there if it replaces a game archive)"));
                 }
                 Err(e) => app.say(e),
             },

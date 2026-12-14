@@ -11,6 +11,8 @@ pub enum Page {
     Guide,
     Hotkeys,
     Icons,
+    /// Every picker option, flag and warning of the import / new archive / Replace / .dusk checks.
+    Checks,
 }
 
 #[derive(Default)]
@@ -335,7 +337,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         .default_pos(egui::pos2(ctx.screen_rect().right() - 12.0, top + 4.0))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                for (p, label, help) in [(Page::Guide, "Guide", "A page-by-page guide to Cubify for new users"), (Page::Hotkeys, "Hotkeys", "Every key and mouse action"), (Page::Icons, "Icons", "What each button icon means")] {
+                for (p, label, help) in [(Page::Guide, "Guide", "A page-by-page guide to Cubify for new users"), (Page::Hotkeys, "Hotkeys", "Every key and mouse action"), (Page::Icons, "Icons", "What each button icon means"), (Page::Checks, "Checks & flags", "Every option, flag and warning for imported models, new archives, Replace in archive and the .dusk builder")] {
                     if theme::button(ui, &th, label, help, app.help.page == p, true).clicked() {
                         app.help.page = p;
                     }
@@ -367,6 +369,20 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     }
                 }
                 Page::Guide => {}
+                Page::Checks => {
+                    ui.colored_label(th.text_dim, "What each option is for, and what each warning means and how to fix it.");
+                    for (title, rows) in crate::newarc::HELP {
+                        theme::section(ui, &th, title, "", true, |ui| {
+                            egui::Grid::new(("help_checks", *title)).num_columns(2).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+                                for (what, means) in rows.iter() {
+                                    ui.add(egui::Label::new(egui::RichText::new(*what).strong().color(th.accent)).wrap());
+                                    ui.add(egui::Label::new(*means).wrap());
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    }
+                }
                 Page::Icons => {
                     let side = icons::size(ui);
                     for (title, only, rows) in ICONS {

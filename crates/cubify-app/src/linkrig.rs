@@ -28,10 +28,12 @@ pub enum Part {
 pub fn part_of(name: &str) -> Option<Part> {
     let low = name.to_ascii_lowercase();
     let file = low.rsplit(['/', '\\', ':']).next().unwrap_or(&low);
-    match file {
-        "al.bmd" | "al.bdl" => Some(Part::Body),
-        "al_face.bmd" | "al_face.bdl" => Some(Part::Face),
-        "al_head.bmd" | "al_head.bdl" => Some(Part::Head),
+    let stem = file.trim_end_matches(".bmd").trim_end_matches(".bdl");
+    match stem {
+        // every outfit: Kmdl al, Zmdl zl, Mmdl ml, Bmdl bl (d_a_alink_wolf.inc picks the outfit's own models)
+        "al" | "zl" | "ml" | "bl" => Some(Part::Body),
+        "al_face" => Some(Part::Face),
+        "al_head" | "zl_head" | "ml_head" | "bl_head" => Some(Part::Head),
         _ => None,
     }
 }
@@ -57,11 +59,11 @@ pub fn apply(app: &mut App) {
 }
 
 fn reference_bytes(app: &App, part: Part, model: &str) -> Result<Vec<u8>, String> {
-    let want = match part {
-        Part::Body => "al.bmd",
-        Part::Face => "al_face.bmd",
-        Part::Head => "al_head.bmd",
-    };
+    let _ = part;
+    // the vanilla file with the model's own name (al.bmd, zl.bmd, ml_head.bmd…)
+    let low = model.to_ascii_lowercase();
+    let own = low.rsplit(['/', '\\', ':']).next().unwrap_or(&low).replace(".bdl", ".bmd");
+    let want = own.as_str();
     if let Some(p) = &app.linkrig.reference {
         let raw = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
         if cubify_formats::rarc::is_rarc(&yaz0::decompress_if_needed(&raw).map_err(|e| e.to_string())?) {
@@ -79,7 +81,7 @@ fn reference_bytes(app: &App, part: Part, model: &str) -> Result<Vec<u8>, String
 
 pub fn auto_rig(app: &mut App) -> Result<String, String> {
     let s = app.shape.session.as_ref().ok_or("click one of Link's models first")?;
-    let part = part_of(&s.model).ok_or("this isn't one of Link's models (al.bmd, al_face.bmd, al_head.bmd)")?;
+    let part = part_of(&s.model).ok_or("this isn't one of Link's models (al / zl / ml / bl .bmd, al_face.bmd, or a _head.bmd)")?;
     let model = s.model.clone();
     let rb = reference_bytes(app, part, &model)?;
     let rbmd = bmd::read(&rb, "reference").map_err(|e| e.to_string())?;
@@ -162,7 +164,31 @@ pub fn panel_entry(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     let th = app.themes.theme().clone();
-    theme::section(ui, &th, "Link auto-rigger", "For Twilight Princess Link (body al.bmd, face al_face.bmd, hat + hair al_head.bmd)", true, |ui| {
+    let flag = app.shape.session.as_ref().and_then(|s| cubify_formats::fit::link_model(&s.model).map(|l| (l, cubify_formats::fit::link_problems(&s.model, &s.bmd), s.bmd.materials.iter().map(|m| m.name.clone()).collect::<Vec<_>>())));
+    theme::section(ui, &th, "Link auto-rigger", "For Twilight Princess Link: every outfit's body (al / zl / ml / bl .bmd), face al_face.bmd, hat + hair (_head.bmd)", true, |ui| {
+        if let Some((l, problems, names)) = &flag {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.colored_label(th.accent, format!("Link material flag: {} {} ({}, {})", l.outfit, l.part, l.file, l.archive));
+                ui.label(format!("Link's code uses materials 0 to {} of this model by number. This model has {}.", l.needs - 1, names.len()));
+                egui::CollapsingHeader::new("Material slots Link's code uses").id_salt("link_slots").show(ui, |ui| {
+                    egui::Grid::new("link_slots_grid").num_columns(3).striped(true).show(ui, |ui| {
+                        for k in 0..l.needs {
+                            ui.label(format!("#{k}"));
+                            ui.label(names.get(k).cloned().unwrap_or_else(|| "— missing —".into()));
+                            let why = l.uses.iter().find(|u| u.0 as usize == k).map(|u| u.1).unwrap_or(if l.all_shown_hidden { "shown / hidden (hookshot aim, hand poses)" } else { "" });
+                            ui.colored_label(th.text_dim, why);
+                            ui.end_row();
+                        }
+                    });
+                });
+                for p in problems {
+                    ui.colored_label(egui::Color32::from_rgb(230, 180, 70), format!("⚠ {p}"));
+                }
+                if problems.is_empty() {
+                    ui.colored_label(th.text_dim, "Every slot Link's code uses is here and has a mesh.");
+                }
+            });
+        }
         if ui.checkbox(&mut app.linkrig.whole, "Show Link whole").on_hover_text("Put the face and the hat on the body's head, as the game does (they follow its animations)").changed() {
             apply(app);
         }
@@ -189,8 +215,9 @@ pub fn panel_entry(app: &mut App, ui: &mut egui::Ui) {
         let r = app.linkrig.reference.as_ref().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_else(|| "the model's own archive".into());
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(th.text_dim, format!("Vanilla Link: {r}"));
-            if theme::button(ui, &th, "Choose…", "A vanilla Link file to copy weights from: Kmdl.arc, al.bmd, al_face.bmd or al_head.bmd (use this when your archive's Link is already modded)", false, true).clicked() {
+            if theme::button(ui, &th, "Choose…", "A vanilla Link file to copy weights from: the outfit's archive (Kmdl, Zmdl, Mmdl or Bmdl .arc) or the model itself (al.bmd, zl.bmd…). Use this when your archive's Link is already modded: Cubify can't tell modded from vanilla", false, true).clicked() {
                 if let Some(p) = rfd::FileDialog::new().add_filter("Link", &["arc", "bmd", "bdl"]).pick_file() {
+                // Kmdl / Zmdl / Mmdl / Bmdl .arc, or the model itself
                     app.linkrig.reference = Some(p);
                 }
             }

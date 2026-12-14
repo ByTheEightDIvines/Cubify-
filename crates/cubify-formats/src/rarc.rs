@@ -277,6 +277,13 @@ pub fn with_files(arc: &Archive, root: &str, add: &[(String, Vec<u8>)]) -> Resul
     build(root, &files)
 }
 
+/// The file's number in the archive: its place in the entry table, which is the number the game's
+/// dComIfG_getObjectRes(archive, number) loads (d_resorce.cpp fills mRes[entry index]).
+pub fn file_number(arc: &Archive, f: &ArcFile) -> Option<usize> {
+    let entries = u32_at(&arc.buf, 0x20 + 0xC).ok()? as usize + 0x20;
+    f.entry.checked_sub(entries).map(|o| o / 20)
+}
+
 pub fn root_name(arc: &Archive) -> String {
     (|| -> Result<String, FormatError> {
         let nodes = u32_at(&arc.buf, 0x24)? as usize + 0x20;

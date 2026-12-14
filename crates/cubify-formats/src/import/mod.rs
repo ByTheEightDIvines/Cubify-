@@ -170,6 +170,8 @@ pub struct Image {
 #[derive(Debug, Clone, Default)]
 pub struct Mesh {
     pub name: String,
+    /// The Blender object (node) the mesh came from; one object with several materials gives several meshes.
+    pub object: String,
     pub material: Option<usize>,
     pub pos: Vec<[f32; 3]>,
     pub nrm: Vec<[f32; 3]>,
@@ -224,7 +226,69 @@ pub fn read(name: &str, data: &[u8], load: Load, decode: Decode) -> Result<Scene
     if s.meshes.is_empty() {
         return err(format!("{name}: no triangles in the file"));
     }
+    name_meshes(&mut s);
     Ok(s)
+}
+
+/// Meshes take their Blender object's name; an object split by material is "object · material".
+pub fn name_meshes(s: &mut Scene) {
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for m in &mut s.meshes {
+        if m.object.is_empty() {
+            m.object = m.name.clone();
+        }
+        *count.entry(m.object.clone()).or_default() += 1;
+    }
+    for m in &mut s.meshes {
+        if count[&m.object] > 1 {
+            let mat = m.material.and_then(|i| s.materials.get(i)).map(|x| x.name.clone()).unwrap_or_else(|| "no material".into());
+            m.name = format!("{} · {mat}", m.object);
+        } else {
+            m.name = m.object.clone();
+        }
+    }
+}
+
+/// One mesh per slot of a locked (vanilla) material list: the meshes given each slot drawn as one, and an empty slot
+/// a single hidden (zero-size) triangle so its material still has a mesh. Returns the scene and the empty slots.
+pub fn locked_scene(scene: &Scene, slots: &[Option<usize>], names: &[String]) -> (Scene, Vec<usize>) {
+    let mut out = Scene { meshes: Vec::new(), materials: Vec::new(), images: Vec::new(), joints: scene.joints.clone(), up_z: scene.up_z, metres: scene.metres, warnings: scene.warnings.clone() };
+    let mut empty = Vec::new();
+    let skinned = scene.meshes.iter().any(|m| !m.skin.is_empty());
+    for (k, n) in names.iter().enumerate() {
+        out.materials.push(Material { name: n.clone(), ..Default::default() });
+        let mut mm = Mesh { name: n.clone(), object: n.clone(), material: Some(k), ..Default::default() };
+        for (mi, m) in scene.meshes.iter().enumerate() {
+            if slots.get(mi).copied().flatten() != Some(k) {
+                continue;
+            }
+            let base = mm.pos.len() as u32;
+            let nrm = if m.nrm.len() == m.pos.len() { m.nrm.clone() } else { smooth_normals(m) };
+            for v in 0..m.pos.len() {
+                mm.pos.push(m.pos[v]);
+                mm.nrm.push(nrm[v]);
+                mm.uv.push(m.uv.get(v).copied().unwrap_or([0.0, 0.0]));
+                mm.col.push(m.col.get(v).copied().unwrap_or([1.0; 4]));
+                if skinned {
+                    mm.skin.push(m.skin.get(v).cloned().unwrap_or_default());
+                }
+            }
+            mm.tris.extend(m.tris.iter().map(|t| t.map(|x| x + base)));
+        }
+        if mm.tris.is_empty() {
+            empty.push(k);
+            mm.pos = vec![[0.0; 3]; 3];
+            mm.nrm = vec![[0.0, 1.0, 0.0]; 3];
+            mm.uv = vec![[0.0, 0.0]; 3];
+            mm.col = vec![[1.0; 4]; 3];
+            if skinned {
+                mm.skin = vec![Vec::new(); 3];
+            }
+            mm.tris = vec![[0, 1, 2]];
+        }
+        out.meshes.push(mm);
+    }
+    (out, empty)
 }
 
 pub fn load_image(path: &str, load: Load, decode: Decode, warnings: &mut Vec<String>) -> Option<Image> {
@@ -433,7 +497,7 @@ pub fn to_bmd_on(scene: &Scene, place: Place, skeleton: Option<&vanilla::Vanilla
         }
         let rgba = resize(img, w, h);
         image_alpha.insert(i, alpha_of(&rgba));
-        let name: String = img.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).take(40).collect();
+        let name = crate::fit::game_name(&img.name);
         tex_of_image.insert(i, textures.len());
         textures.push(BuildTexture { name: if name.is_empty() { format!("tex{i}") } else { name }, width: w as u16, height: h as u16, rgba, wrap: 1 });
     }
@@ -457,12 +521,14 @@ pub fn to_bmd_on(scene: &Scene, place: Place, skeleton: Option<&vanilla::Vanilla
                 }
             }
         };
-        let name: String = m.name.chars().filter(|c| c.is_ascii_graphic()).take(40).collect();
+        let name = crate::fit::game_name(&m.name);
         materials.push(BuildMaterial { name: if name.is_empty() { format!("mat{}", materials.len()) } else { name }, texture, cull: 0, alpha });
     }
     let plain = materials.len();
     if scene.meshes.iter().any(|m| m.material.is_none_or(|i| i >= scene.materials.len())) {
         materials.push(BuildMaterial { name: "cubify_plain".into(), texture: None, cull: 0, alpha: AlphaMode::Opaque });
+        let bare: Vec<&str> = scene.meshes.iter().filter(|m| m.material.is_none_or(|i| i >= scene.materials.len())).map(|m| m.name.as_str()).collect();
+        notes.push(format!("no material in the file for {}: given Cubify's plain material (cubify_plain)", bare.join(", ")));
     }
 
     let mut meshes: Vec<BuildMesh> = Vec::new();
@@ -628,5 +694,53 @@ mod tests {
         assert_eq!(pow2(700), 512);
         assert_eq!(pow2(5000), 1024);
         assert_eq!(pow2(3), 8);
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    fn tri(object: &str, material: Option<usize>) -> Mesh {
+        Mesh { name: "x".into(), object: object.into(), material, pos: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], tris: vec![[0, 1, 2]], ..Default::default() }
+    }
+
+    #[test]
+    fn meshes_take_blender_object_names() {
+        let mut s = Scene { materials: vec![Material { name: "Skin".into(), ..Default::default() }, Material { name: "Cloth".into(), ..Default::default() }], meshes: vec![tri("Body", Some(0)), tri("Body", Some(1)), tri("Hat", Some(1))], ..Default::default() };
+        name_meshes(&mut s);
+        let n: Vec<&str> = s.meshes.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(n, ["Body · Skin", "Body · Cloth", "Hat"]);
+    }
+
+    #[test]
+    fn obj_objects_and_materials() {
+        let obj = b"o Body\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl Skin\nf 1 2 3\nusemtl Cloth\nf 1 2 3\no Hat\nusemtl Cloth\nf 1 2 3\n";
+        let s = read("m.obj", obj, &|_| None, &|_| None).unwrap();
+        let n: Vec<&str> = s.meshes.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(n, ["Body · Skin", "Body · Cloth", "Hat"]);
+    }
+
+    #[test]
+    fn names_are_kept_as_typed() {
+        let mut s = Scene { metres: 1.0, materials: vec![Material { name: "Body Mat.001".into(), ..Default::default() }], meshes: vec![tri("A", Some(0))], ..Default::default() };
+        name_meshes(&mut s);
+        let (d, _) = to_bmd(&s, Place { scale: 1.0, up_z: false, align: IDENT }).unwrap();
+        let b = bmd::read(&d, "t").unwrap();
+        assert_eq!(b.materials[0].name, "Body Mat.001");
+    }
+
+    #[test]
+    fn locked_scene_has_one_mesh_per_slot() {
+        let s = Scene { metres: 1.0, materials: vec![Material::default()], meshes: vec![tri("A", Some(0)), tri("B", Some(0)), tri("C", Some(0))], ..Default::default() };
+        let names: Vec<String> = ["m0", "m1", "m2"].iter().map(|x| x.to_string()).collect();
+        let (l, empty) = locked_scene(&s, &[Some(2), Some(2), None], &names);
+        assert_eq!(l.meshes.len(), 3);
+        assert_eq!(l.meshes[2].tris.len(), 2);
+        assert_eq!(empty, vec![0, 1]);
+        let (d, _) = to_bmd(&l, Place { scale: 1.0, up_z: false, align: IDENT }).unwrap();
+        let b = bmd::read(&d, "t").unwrap();
+        assert_eq!(b.materials.len(), 3);
+        assert_eq!(crate::fit::shapes_per_material(&b), vec![1, 1, 1]);
     }
 }

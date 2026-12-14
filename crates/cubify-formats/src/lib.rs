@@ -4,6 +4,7 @@ pub mod bmdedit;
 pub mod bmdw;
 pub mod bytes;
 pub mod check;
+pub mod fit;
 pub mod gxtex;
 pub mod matmerge;
 pub mod import;
