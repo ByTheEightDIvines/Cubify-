@@ -10,7 +10,8 @@ pub fn read(data: &[u8], load: Load, decode: Decode) -> Result<Scene, FormatErro
     let mut mats: HashMap<String, usize> = HashMap::new();
     let mut cur: Option<usize> = None;
     let mut meshes: Vec<Mesh> = Vec::new();
-    let mut mesh_of: HashMap<Option<usize>, usize> = HashMap::new();
+    let mut mesh_of: HashMap<(String, Option<usize>), usize> = HashMap::new();
+    let mut object = String::new();
     let mut vmap: Vec<HashMap<(i64, i64, i64), u32>> = Vec::new();
     let mut images: HashMap<String, Option<usize>> = HashMap::new();
     let idx = |s: &str, n: usize| -> Option<i64> {
@@ -36,6 +37,8 @@ pub fn read(data: &[u8], load: Load, decode: Decode) -> Result<Scene, FormatErro
                     scene.warnings.push(format!("{name} (the materials) not found next to the model"));
                 }
             }
+            "o" => object = line[tag.len()..].trim().to_string(),
+            "g" if object.is_empty() => object = line[tag.len()..].trim().to_string(),
             "usemtl" => {
                 let name = line[tag.len()..].trim().to_string();
                 cur = Some(*mats.entry(name.clone()).or_insert_with(|| {
@@ -44,8 +47,9 @@ pub fn read(data: &[u8], load: Load, decode: Decode) -> Result<Scene, FormatErro
                 }));
             }
             "f" => {
-                let mi = *mesh_of.entry(cur).or_insert_with(|| {
-                    meshes.push(Mesh { name: cur.map(|c| scene.materials[c].name.clone()).unwrap_or_else(|| "mesh".into()), material: cur, ..Default::default() });
+                let mi = *mesh_of.entry((object.clone(), cur)).or_insert_with(|| {
+                    let name = if object.is_empty() { cur.map(|c| scene.materials[c].name.clone()).unwrap_or_else(|| "mesh".into()) } else { object.clone() };
+                    meshes.push(Mesh { name, object: object.clone(), material: cur, ..Default::default() });
                     vmap.push(HashMap::new());
                     meshes.len() - 1
                 });

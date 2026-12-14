@@ -351,7 +351,9 @@ pub fn read(data: &[u8], load: Load, decode: Decode) -> Result<Scene, FormatErro
                 Some(i) => doc.floats(i)?.0.into_iter().map(|x| x as u32).collect(),
                 None => (0..nv as u32).collect(),
             };
-            let mut m = Mesh { name: format!("{}_{pi}", n.get("name").and_then(|x| x.str()).unwrap_or("mesh")), material: prim.u("material"), ..Default::default() };
+            let object = n.get("name").and_then(|x| x.str()).or_else(|| mesh.get("name").and_then(|x| x.str())).map(|x| x.to_string()).unwrap_or_else(|| format!("mesh{ni}"));
+            let _ = pi;
+            let mut m = Mesh { name: object.clone(), object, material: prim.u("material"), ..Default::default() };
             let skinned = !skin_mats.is_empty() && jts.is_some() && wts.is_some();
             for v in 0..nv {
                 let p = [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];

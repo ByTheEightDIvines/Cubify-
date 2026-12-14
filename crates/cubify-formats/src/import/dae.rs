@@ -370,6 +370,7 @@ pub fn read(data: &[u8], load: Load, decode: Decode) -> Result<Scene, FormatErro
             let rigid = nearest(ni).map(|j| vec![(j, 1.0f32)]);
             let det = det3(&n.world);
             for (mut m, _) in geometry(&mut ctx, &mut scene, g, &bindings(ig)) {
+                m.object = n.node.attr("name").or(n.node.attr("id")).map(|x| x.to_string()).unwrap_or_else(|| m.name.clone());
                 for p in &mut m.pos {
                     *p = point(&n.world, *p);
                 }
@@ -449,6 +450,7 @@ pub fn read(data: &[u8], load: Load, decode: Decode) -> Result<Scene, FormatErro
                 }
             }
             for (mut m, pos_index) in geometry(&mut ctx, &mut scene, g, &bindings(ic)) {
+                m.object = n.node.attr("name").or(n.node.attr("id")).map(|x| x.to_string()).unwrap_or_else(|| m.name.clone());
                 let mut skin_out = Vec::with_capacity(m.pos.len());
                 for (k, p) in m.pos.iter_mut().enumerate() {
                     let ws = per_pos.get(pos_index[k]).cloned().unwrap_or_default();
