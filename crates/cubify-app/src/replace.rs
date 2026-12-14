@@ -280,6 +280,39 @@ pub fn start(app: &mut App, i: usize, arc: &Path, member: Option<&str>) -> Resul
     Ok(format!("{} will replace {member} in {}", app.imports[i].name, arc.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))
 }
 
+/// The model picked in the archive changed (the "which model" list, or a new match): the replacement
+/// follows it, so the skeleton, Save and the .dusk entry all use the same model. Weights and animations
+/// were made for the old model's skeleton, so they are cleared to be done again.
+pub fn follow_pick(app: &mut App, i: usize) {
+    let Some((path, now)) = app.imports[i].vanilla.as_ref().map(|p| (p.path.clone(), p.models[p.chosen].0.clone())) else { return };
+    let Some(r) = app.imports[i].replace.as_mut() else { return };
+    if r.arc != path {
+        app.imports[i].replace = None;
+        return;
+    }
+    if r.member == now {
+        return;
+    }
+    let was = std::mem::replace(&mut r.member, now.clone());
+    let redo = r.weighted || !r.anims.is_empty();
+    r.weighted = false;
+    r.anims.clear();
+    r.anim_arcs = vec![r.arc.clone()];
+    r.warnings = if redo { vec![format!("Now replacing {now} (was {was}): press Skeleton + automatic weights again, then load the animations again")] } else { vec![] };
+    app.replace.reference = None;
+    app.replace.question = None;
+    app.replace.msg = format!("Now replacing {now}");
+}
+
+/// Switch to another model in the same archive (what the "which model" list does).
+pub fn switch_member(app: &mut App, i: usize, m: &str) -> Result<String, String> {
+    let p = app.imports[i].vanilla.as_ref().ok_or("match it first (Replace from which .arc?)")?;
+    let c = p.models.iter().position(|(n, _)| n == m || n.ends_with(m)).ok_or_else(|| format!("the archive has no model {m} (it has: {})", p.models.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(", ")))?;
+    let (path, models) = (p.path.clone(), p.models.clone());
+    crate::importer::match_to(app, i, path, models, c, 0);
+    Ok(app.imports[i].replace.as_ref().map(|r| format!("Now replacing {}", r.member)).unwrap_or_default())
+}
+
 fn vanilla_bytes(app: &App, i: usize) -> Option<Vec<u8>> {
     app.imports[i].vanilla.as_ref().map(|p| p.models[p.chosen].1.clone())
 }
@@ -571,6 +604,8 @@ pub fn run(app: &mut App, cmd: &str, b: &Value) -> Res {
             let mut done = Vec::new();
             if let Some(a) = b.get("arc").and_then(|v| v.as_str()) {
                 done.push(start(app, i, Path::new(a), b.get("member").and_then(|v| v.as_str()))?);
+            } else if let Some(m) = b.get("member").and_then(|v| v.as_str()) {
+                done.push(switch_member(app, i, m)?);
             }
             if let Some(t) = b.get("tune") {
                 set_tune(app, i, t)?;

@@ -231,6 +231,7 @@ pub(crate) fn match_to(app: &mut App, i: usize, path: PathBuf, models: Vec<(Stri
     if ghost {
         show_ghost(app, i);
     }
+    crate::replace::follow_pick(app, i);
     rebuild(app, i);
     let line = app.imports[i].vanilla.as_ref().and_then(|p| p.matched.notes.iter().find(|n| n.starts_with("matched")).cloned()).unwrap_or_default();
     app.say(format!("{}: {line}", app.imports[i].name));

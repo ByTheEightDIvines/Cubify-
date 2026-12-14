@@ -315,6 +315,7 @@ pub const PAGES: &[Page] = &[
                 "Save archive copy… writes the archive with only your model swapped, or Send to .dusk adds it to your mod as a single-file replacement.",
             ]),
             Text("Pose check: if the mesh round a joint doesn't lie along its bone, Cubify warns you. That usually means your model is in another pose than the skeleton (arms down against a T-pose), which spoils the weights."),
+            Text("Archives with more than one model: the list under the match says which model yours replaces. Changing it moves the replacement to that model (the skeleton, Save and Send to .dusk all follow it), and clears the weights and animations so you redo them for the new skeleton."),
             Text("Moved something after weighting? Cubify asks: redo the automatic weights for what moved (weights you painted by hand are kept), or keep the weights."),
             Tip("Nothing is final until you save, every step can be undone, and your game dump is never overwritten."),
         ],
