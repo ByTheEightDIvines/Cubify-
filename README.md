@@ -17,36 +17,56 @@ from other programs, puts them where the game expects them, and packs everything
 - Opens archives, models, textures and whole stage folders (drag them onto the window)
 - Draws GameCube materials faithfully: TEV stages, texture matrices, indirect textures, fog, bloom
 - Stage lighting with time of day and weather, animations (`.bck` `.btk` `.brk` `.btp` and more) and stage placements
+- Stage collision (`.kcl` / `.plc`) with its surface types
 
 **Edit**
 
 | Tab | What it does |
 |---|---|
-| Shape | Vertex, edge and face editing: extrude, inset, bevel, loop cut, knife, bisect, merge, mirror, smooth and more |
+| Shape | Vertex, edge and face editing: extrude, inset, bevel, loop cut, knife, bisect, merge, mirror, smooth and more. Exact selection (box, radius, material, part, facing) and exact move / turn / scale / set height. Fill closes a hole along its own edge |
 | Sculpt | Clay-style brushes: draw, clay, inflate, smooth, flatten, scrape, crease, pinch, grab, snake hook, layer, mask |
-| UV | Seams, unwrapping and packing, project from view |
+| UV | Seams, unwrapping and packing, project from view. Match neighbours carries the surrounding texture and vertex colour over new faces |
 | Paint | Layered texture painting: brush, erase, smudge, clone, blur, sharpen, dodge, burn, fill |
 | Project | Stamp a picture onto the model exactly as the camera sees it |
 | Rig | Skeletons, weight painting and posing |
+
+**Collision editing** (View tab)
+- Select collision by click, area, box, surface type or facing; delete it, lay floor (flat or following the drawn
+  ground), add walls and set surface types
+- **Can Link stand?** tests points and spawn points with the game's own ground check
+- Collision you didn't touch is written back exactly, and files over the game's 16,384-triangle limit are refused
 
 **Bring models in**
 - Imports OBJ, PLY, glTF / GLB and Collada DAE and turns them into `.bmd`, keeping skeletons and weights
 - Auto-fit to a height (Link is 163 units tall) or set the size and up axis yourself
 - **Match vanilla model**: pick the game model you're replacing and yours is moved, turned and sized to sit exactly where it does. Rigged models also get the vanilla skeleton, so the game's animations fit
-- Save as `.bmd`, as a ready-made `.arc`, or add straight to a `.dusk`
+- **Replace in archive**: choose which `.arc` from your game dump you're replacing a model in, match, then fine-tune
+  (move, turn, per-axis scale, mirror, reset to match). Cubify gives your model the archive's skeleton and automatic
+  weights, checks the pose, tries stress poses and plays the animations from whichever `.arc` you pick (only ones
+  that fit the skeleton). If you move weighted points afterwards it asks whether to redo their weights; weights you
+  painted by hand are kept
+- **Find in dump**: find a game archive by name or by your model's shape. Set the dump folder once and it's
+  remembered
+- Save as `.bmd`, as a copy of the archive with only your model swapped, or send it to a `.dusk` as a single-file
+  replacement
 
 **Ship it**
 - **Model checklist**: every `.bmd` Cubify saves is checked for problems that crash, freeze or break the game (draw matrix order, repeated materials, indirect textures, unbound texture slots, missing alpha tests, flat shading, backfaced normals, duplicate textures, bounding boxes) and fixed before it's written
-- **Dusklight mod builder**: tick what kind of mod you're making and each file goes to the right place in the `.dusk`. Replace whole archives, or just one file inside one
+- **Dusklight mod builder**: tick what kind of mod you're making and each file goes to the right place in the `.dusk`.
+  Game files are replaced one file at a time, inside the game's own archive, and every file's place is checked
+  against your dump before building. Whole archives are only for adding **new** archives to the game: Cubify
+  refuses one with the same name as a game archive
 - Export to OBJ, glTF / GLB, DAE, PLY and STL
 
 **Work with an AI assistant (optional)**
-- `cubify --mcp` is an MCP server, so AI apps can look at the view, pick things, edit, sculpt, paint and save
+- `cubify --mcp` is an MCP server, so AI apps can look at the view, pick things, edit, sculpt, paint, edit collision,
+  replace models in archives and save
+- AI apps get the same control you have: pictures of the whole window plus the mouse and keyboard
 - Open the console with Ctrl+Shift+F12 and type `mcp install` to connect Codex or the Claude apps on your computer. If it can't find the Claude app's settings file, click Edit config under Local MCP servers in the Claude app's settings and type `mcp install "<that file's path>"`
 
 ## Controls
 
-Press **F1** in the app for the built-in guide (a page-by-page walkthrough for new users), every hotkey and an icon guide.
+Press **F1** in the app for the built-in guide (26 pages, a walkthrough for new users), every hotkey and an icon guide.
 
 | | |
 |---|---|
@@ -61,8 +81,16 @@ Press **F1** in the app for the built-in guide (a page-by-page walkthrough for n
 
 ## Download
 
-Every push to `main` is built for all three systems. Open the **Actions** tab, pick the latest successful
-**build** run and download the file for your system from its **Artifacts**.
+Get the latest version from the [**Releases**](https://github.com/ByTheEightDIvines/Cubify-/releases) page:
+
+| System | File |
+|---|---|
+| Windows | `cubify.exe` |
+| macOS | `Cubify-mac.zip` (unzip, then open **Cubify.app**) |
+| Linux (x86_64) | `cubify-linux` (run `chmod +x cubify-linux` first) |
+
+`SHA256SUMS.txt` lets you check the download. Every push to `main` is also built for all three systems: for the
+newest build, open the **Actions** tab, pick the latest successful **build** run and download from its **Artifacts**.
 
 On macOS the app isn't signed yet: right-click **Cubify.app** and choose **Open** the first time.
 
