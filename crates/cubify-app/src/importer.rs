@@ -160,8 +160,8 @@ fn build(imp: &mut Imported) -> Result<(), String> {
             extra.push("keeping the import's own skeleton (the game's animations may twist it)".into());
         }
     }
-    let vanilla_bytes = imp.vanilla.as_ref().map(|p| p.models[p.chosen].1.clone());
-    let (bytes, mut notes, original) = match vanilla_bytes.filter(|_| imp.edit.lock.on) {
+    let vanilla_bytes = crate::editor::source(imp).map(|s| s.3.to_vec());
+    let (bytes, mut notes, original) = match vanilla_bytes.clone().filter(|_| crate::editor::locked(imp)) {
         Some(vb) => {
             let (b, n) = crate::editor::build_locked(&imp.scene, place, skeleton, &imp.edit.lock, &vb)?;
             (b, n, Some(vb))
@@ -172,6 +172,21 @@ fn build(imp: &mut Imported) -> Result<(), String> {
         }
     };
     let (bytes, report) = crate::shape::ship(bytes, original.as_deref())?;
+    imp.edit.checks = match (crate::editor::source(imp), vanilla_bytes) {
+        (Some((why, _, member, _)), Some(vb)) if why != crate::editor::Why::Borrow || crate::editor::locked(imp) => {
+            let short = member.rsplit('/').next().unwrap_or(&member).to_string();
+            match (cubify_formats::bmd::read(&bytes, &imp.name), cubify_formats::bmd::read(&vb, &member)) {
+                (Ok(b), Ok(v)) => {
+                    let mut c = cubify_formats::fit::link_problems(&member, &b);
+                    c.extend(cubify_formats::fit::order_problems(&b, &v, &short));
+                    c
+                }
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
+
     imp.bytes = bytes;
     extra.append(&mut notes);
     imp.notes = extra;

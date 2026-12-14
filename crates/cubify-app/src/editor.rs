@@ -1,13 +1,14 @@
 //! Meshes, materials & textures of an imported model: names and assignments as in Blender, textures from the PC,
-//! and "Lock to vanilla materials" (SuperBMD style: the vanilla model's own materials, in its order, with each mesh
-//! given one of them). Every check here only warns.
+//! and "Lock to vanilla materials", which works as SuperBMD does with a materials file in strict order: each mesh
+//! keeps its own material, a Blender material named like a vanilla one gets that vanilla material exactly, and the
+//! materials are put in the vanilla order. Every check here only warns.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use cubify_formats::fit;
-use cubify_formats::import::{Image, Scene};
+use cubify_formats::import::{match_material, Image, Matched, Scene};
 use cubify_formats::texedit::NewTexture;
 use eframe::egui;
 
@@ -18,13 +19,13 @@ const WARN: egui::Color32 = egui::Color32::from_rgb(230, 180, 70);
 /// The vanilla materials a matched model is locked to.
 #[derive(Clone, Default)]
 pub struct Lock {
-    pub on: bool,
+    /// The user's choice; None = the default for where the model is going (see `wanted`).
+    pub user: Option<bool>,
     /// Which vanilla model the lists below were read from (archive, model).
     pub from: Option<(std::path::PathBuf, String)>,
-    /// The vanilla material each mesh of the import is drawn with (None = left out).
-    pub slots: Vec<Option<usize>>,
-    pub names: Vec<String>,
     pub vanilla_names: Vec<String>,
+    /// How many meshes each vanilla material draws in the vanilla model.
+    pub vanilla_shapes: Vec<usize>,
     pub tex_names: Vec<String>,
     /// The textures each vanilla material uses (texture numbers).
     pub mat_tex: Vec<Vec<usize>>,
@@ -34,53 +35,138 @@ pub struct Lock {
 #[derive(Default)]
 pub struct Edit {
     pub lock: Lock,
+    /// The built model against the vanilla one (material order, Link's material numbers), from the last build.
+    pub checks: Vec<String>,
     bufs: HashMap<(u8, usize), String>,
 }
 
-/// Fill the lock's lists from the vanilla model (once per vanilla model), giving each mesh the vanilla material with
-/// its material's name (Blender's .001 ignored, any case).
+/// Why the lock is offered for this model, which decides its default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Why {
+    /// Replace in archive: the vanilla actor's code draws it. On by default.
+    Replace,
+    /// A new archive whose code is a vanilla actor's. On by default.
+    VanillaCode,
+    /// Matched to a vanilla model for placement only (custom actor, prop): "Borrow vanilla materials", off by default.
+    Borrow,
+}
+
+/// The vanilla model the lock follows: (why, archive or file, model in it, its bytes).
+pub fn source(imp: &crate::importer::Imported) -> Option<(Why, std::path::PathBuf, String, &[u8])> {
+    let matched = imp.vanilla.as_ref().map(|p| (p.path.clone(), p.models[p.chosen].0.clone(), p.models[p.chosen].1.as_slice()));
+    if imp.replace.is_some() {
+        return matched.map(|(a, m, b)| (Why::Replace, a, m, b));
+    }
+    if imp.newarc.code == crate::newarc::Code::Vanilla {
+        if let Some((a, m, b)) = &imp.newarc.vanilla {
+            return Some((Why::VanillaCode, a.clone(), m.clone(), b.as_slice()));
+        }
+        return matched.map(|(a, m, b)| (Why::VanillaCode, a, m, b));
+    }
+    matched.map(|(a, m, b)| (Why::Borrow, a, m, b))
+}
+
+/// Is the lock on: the user's choice, else on where vanilla code draws the model.
+pub fn wanted(imp: &crate::importer::Imported) -> bool {
+    match source(imp) {
+        Some((why, ..)) => imp.edit.lock.user.unwrap_or(why != Why::Borrow),
+        None => false,
+    }
+}
+
+/// Fill the lock's lists from the vanilla model (once per vanilla model).
 pub fn prepare(imp: &mut crate::importer::Imported) {
-    let Some(p) = &imp.vanilla else { return };
-    let key = (p.path.clone(), p.models[p.chosen].0.clone());
+    let Some((_, path, member, bytes)) = source(imp) else { return };
+    let key = (path, member);
     if imp.edit.lock.from.as_ref() == Some(&key) {
         return;
     }
-    let bytes = &p.models[p.chosen].1;
     let Ok(b) = cubify_formats::bmd::read(bytes, &key.1) else { return };
     let l = &mut imp.edit.lock;
     l.from = Some(key);
     l.vanilla_names = b.materials.iter().map(|m| m.name.clone()).collect();
-    l.names = l.vanilla_names.clone();
+    l.vanilla_shapes = fit::shapes_per_material(&b);
     l.tex_names = b.texture_names.clone();
     l.mat_tex = b.materials.iter().map(|m| m.tex_no.iter().flatten().map(|&t| t as usize).collect()).collect();
     l.tex_new.clear();
-    let low = |s: &str| fit::without_dup(s).to_ascii_lowercase();
-    l.slots = imp
-        .scene
-        .meshes
-        .iter()
-        .map(|m| {
-            let mat = m.material.and_then(|i| imp.scene.materials.get(i)).map(|x| x.name.as_str()).unwrap_or("");
-            l.names.iter().position(|n| n == mat).or_else(|| l.names.iter().position(|n| low(n) == low(mat)))
-        })
-        .collect();
 }
 
-/// The built model's bytes when locked: one shape per vanilla material, the vanilla MAT3 / TEX1.
+pub fn locked(imp: &crate::importer::Imported) -> bool {
+    wanted(imp) && !imp.edit.lock.vanilla_names.is_empty()
+}
+
+/// The vanilla material each mesh's Blender material matches by name (None = it isn't a vanilla one).
+pub fn matches(imp: &crate::importer::Imported) -> Vec<Option<(usize, Matched)>> {
+    let s = &imp.scene;
+    s.meshes.iter().map(|m| m.material.and_then(|i| s.materials.get(i)).and_then(|mm| match_material(&mm.name, &imp.edit.lock.vanilla_names))).collect()
+}
+
+/// For each material of the built model (its game number), the mesh of the import it draws.
+pub fn output_meshes(imp: &crate::importer::Imported) -> Vec<usize> {
+    let n = imp.scene.meshes.len();
+    if !locked(imp) {
+        return (0..n).collect();
+    }
+    let m = matches(imp);
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| (m[i].map(|x| x.0).unwrap_or(usize::MAX), i));
+    order
+}
+
+/// The built model's bytes when locked: SuperBMD's strict material order with the vanilla model as the materials file.
 pub fn build_locked(scene: &Scene, place: cubify_formats::import::Place, skeleton: Option<&cubify_formats::import::vanilla::Vanilla>, l: &Lock, vanilla: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
-    let (s, empty) = cubify_formats::import::locked_scene(scene, &l.slots, &l.names);
-    let (bytes, mut notes) = cubify_formats::import::to_bmd_on(&s, place, skeleton).map_err(|e| e.to_string())?;
+    let (s, map) = cubify_formats::import::superbmd_scene(scene, &l.vanilla_names);
+    let (bytes, notes) = cubify_formats::import::to_bmd_on(&s, place, skeleton).map_err(|e| e.to_string())?;
     let tex: HashMap<usize, NewTexture> = l.tex_new.iter().map(|(k, (_, t))| (*k, t.clone())).collect();
-    let out = fit::lock_materials(&bytes, vanilla, &l.names, &l.tex_names, &tex).map_err(|e| e.to_string())?;
-    if !empty.is_empty() {
-        let list: Vec<String> = empty.iter().map(|&k| format!("#{k} {}", l.names[k])).collect();
-        notes.push(format!("vanilla materials with none of your meshes: {} (each got a hidden placeholder so the game doesn't crash)", list.join(", ")));
-    }
-    let left = l.slots.iter().zip(&scene.meshes).filter(|(s, _)| s.is_none()).map(|(_, m)| m.name.clone()).collect::<Vec<_>>();
-    if !left.is_empty() {
-        notes.push(format!("not given a vanilla material, so left out: {}", left.join(", ")));
-    }
+    let out = fit::lock_materials(&bytes, vanilla, &map, &l.tex_names, &tex).map_err(|e| e.to_string())?;
     Ok((out, notes))
+}
+
+/// The lock's own warnings: what SuperBMD's strict order would stop on, and what doesn't match vanilla.
+fn lock_warnings(imp: &crate::importer::Imported) -> Vec<String> {
+    let l = &imp.edit.lock;
+    let s = &imp.scene;
+    let m = matches(imp);
+    let out_order = output_meshes(imp);
+    let game_no = |mesh: usize| out_order.iter().position(|&x| x == mesh).unwrap_or(mesh);
+    let mut out = Vec::new();
+    for (i, mm) in s.meshes.iter().enumerate() {
+        let mat = mm.material.and_then(|x| s.materials.get(x)).map(|x| x.name.as_str()).unwrap_or("(none)");
+        match m[i] {
+            None => out.push(format!("Mesh \"{}\": its material \"{mat}\" isn't one of the vanilla model's, so it keeps its Blender material and goes after the vanilla ones (game #{}). SuperBMD's strict order would stop here.", mm.name, game_no(i))),
+            Some((k, how)) if how != Matched::Exact => out.push(format!(
+                "Mesh \"{}\": material \"{mat}\" was matched to vanilla #{k} \"{}\" {}.",
+                mm.name,
+                l.vanilla_names[k],
+                match how {
+                    Matched::Case => "ignoring capitals",
+                    Matched::BlenderNumber => "ignoring Blender's duplicate number",
+                    _ => "by dropping leading characters, as SuperBMD does",
+                }
+            )),
+            _ => {}
+        }
+    }
+    for (k, vn) in l.vanilla_names.iter().enumerate() {
+        let users: Vec<&str> = (0..s.meshes.len()).filter(|&i| m[i].map(|x| x.0) == Some(k)).map(|i| s.meshes[i].name.as_str()).collect();
+        let vs = l.vanilla_shapes.get(k).copied().unwrap_or(1).max(1);
+        if users.is_empty() {
+            out.push(format!("Vanilla material #{k} \"{vn}\" has no mesh: it's left out, so every material after it moves down a number. Code that uses #{k} or later gets the wrong material, or reads past the end and crashes."));
+        } else if users.len() > vs {
+            out.push(format!(
+                "Vanilla material #{k} \"{vn}\" draws {vs} mesh in vanilla and {} of yours use it ({}). Each gets its own copy, so every material after it moves up {} number{}: this doesn't match vanilla. Give each mesh its own vanilla material.",
+                users.len(),
+                users.join(", "),
+                users.len() - vs,
+                if users.len() - vs == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    let n = s.meshes.len();
+    if n != l.vanilla_names.len() {
+        out.push(format!("{n} materials (one per mesh) and the vanilla model has {}: SuperBMD's strict order needs the same count.", l.vanilla_names.len()));
+    }
+    out
 }
 
 /// Warnings about names and assignments against Blender (cheap: from the scene alone).
@@ -118,7 +204,7 @@ pub fn warnings(imp: &crate::importer::Imported) -> Vec<String> {
     }
     for (i, m) in s.materials.iter().enumerate() {
         let users: Vec<usize> = s.meshes.iter().enumerate().filter(|(_, x)| x.material == Some(i)).map(|(k, _)| k).collect();
-        if users.len() > 1 && !imp.edit.lock.on {
+        if users.len() > 1 && !locked(imp) {
             let nums: Vec<String> = users.iter().map(|k| format!("#{k}")).collect();
             out.push(format!("Material \"{}\" is on {} meshes, so the game has {} materials with that name ({}): a lookup by name finds only {}.", m.name, users.len(), users.len(), nums.join(", "), nums[0]));
         }
@@ -132,12 +218,8 @@ pub fn warnings(imp: &crate::importer::Imported) -> Vec<String> {
             out.push(format!("Texture \"{}\": the name ends in Blender's duplicate number.", im.name));
         }
     }
-    if imp.edit.lock.on {
-        for (k, (n, v)) in imp.edit.lock.names.iter().zip(&imp.edit.lock.vanilla_names).enumerate() {
-            if n != v {
-                out.push(format!("Vanilla material #{k} renamed \"{v}\" → \"{n}\": vanilla code and animations look for \"{v}\"."));
-            }
-        }
+    if locked(imp) {
+        out.extend(lock_warnings(imp));
     }
     out
 }
@@ -202,8 +284,7 @@ enum Change {
     TexName(usize, String),
     TexPc(usize),
     LockOn(bool),
-    Slot(usize, Option<usize>),
-    LockName(usize, String),
+    MeshVanilla(usize, usize),
     LockTexName(usize, String),
     LockTexPc(usize),
 }
@@ -220,25 +301,47 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize, edited: bool) {
             ui.colored_label(th.text_dim, "Edited in the Shape or other tabs: names and assignments are set now (changing them rebuilds the model from the file, which would throw those edits away).");
         }
         ui.colored_label(th.text_dim, "Names and assignments come from Blender. Rename here or in Blender; the game numbers are what code uses.");
-        let lockable = imp.vanilla.is_some();
-        let link = imp.vanilla.as_ref().and_then(|p| fit::link_model(&p.models[p.chosen].0));
-        if lockable {
-            let mut on = imp.edit.lock.on;
-            if ui.add_enabled(!edited, egui::Checkbox::new(&mut on, "Lock to vanilla materials")).on_hover_text("Use the vanilla model's own materials, in its order (as SuperBMD does with its materials file). The vanilla actor's code finds materials by number and its animations by name, so a different count or order can crash the game. Give each of your meshes one of them below.").changed() {
+        let src = source(imp).map(|(w, _, m, _)| (w, m));
+        let lockable = src.is_some();
+        let link = src.as_ref().and_then(|(_, m)| fit::link_model(m));
+        if let Some((why, member)) = &src {
+            let short = member.rsplit('/').next().unwrap_or(member).to_string();
+            let mut on = wanted(imp);
+            let (label, about) = match why {
+                Why::Replace => ("Lock to vanilla materials", format!("On by default: {short}'s own actor code will draw this model and finds its materials by number.")),
+                Why::VanillaCode => ("Lock to vanilla materials", format!("On by default: you picked a vanilla actor's code, which finds {short}'s materials by number.")),
+                Why::Borrow => ("Borrow vanilla materials (optional)", format!("Off by default: your own code draws this model, so its materials don't have to match {short}. Turn it on only to use {short}'s exact materials and textures.")),
+            };
+            if ui.add_enabled(!edited, egui::Checkbox::new(&mut on, label)).on_hover_text("Works like SuperBMD with a materials file in strict order, the vanilla model being the file: each mesh keeps its own material, a material named like a vanilla one (as in Blender) gets that vanilla material exactly, and the materials go in the vanilla order. Anything that doesn't line up is flagged below.").changed() {
                 ch.push(Change::LockOn(on));
             }
+            ui.colored_label(th.text_dim, about);
         }
         if let Some(l) = link {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.colored_label(th.accent, format!("Link material flag: {} {} ({}, {})", l.outfit, l.part, l.file, l.archive));
-                ui.label(format!("Link's code uses materials 0 to {} of this model by number{}. Turn on Lock to vanilla materials to keep them.", l.needs - 1, if l.all_shown_hidden { ", and shows or hides every one of their meshes" } else { "" }));
+                ui.label(format!("Link's code uses materials 0 to {} of this model by number{}. Turn on Lock to vanilla materials and name your Blender materials like the vanilla ones.", l.needs - 1, if l.all_shown_hidden { ", and shows or hides every one of their meshes" } else { "" }));
+                if imp.edit.checks.is_empty() {
+                    ui.colored_label(th.text_dim, "The built model lines up with the vanilla one.");
+                }
+                for c in &imp.edit.checks {
+                    ui.colored_label(WARN, format!("⚠ {c}"));
+                }
             });
+        } else if lockable && !imp.edit.checks.is_empty() {
+            ui.label(egui::RichText::new("Compared with the vanilla model").strong());
+            for c in &imp.edit.checks {
+                ui.colored_label(WARN, format!("⚠ {c}"));
+            }
         }
-        let lock = imp.edit.lock.on && lockable;
+        let lock = locked(imp);
         let slot_label = |l: &Lock, k: usize| -> String {
             let why = link.and_then(|x| x.uses.iter().find(|u| u.0 as usize == k)).map(|u| format!(" ({})", u.1)).unwrap_or_default();
-            format!("#{k} {}{why}", l.names.get(k).cloned().unwrap_or_default())
+            format!("#{k} {}{why}", l.vanilla_names.get(k).cloned().unwrap_or_default())
         };
+        let found = if lock { matches(imp) } else { Vec::new() };
+        let order = output_meshes(imp);
+        let game_no = |mesh: usize| order.iter().position(|&x| x == mesh).unwrap_or(mesh);
 
         ui.label(egui::RichText::new("Meshes").strong());
         let mut objects: Vec<String> = Vec::new();
@@ -261,20 +364,22 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize, edited: bool) {
                         ch.push(Change::MeshName(k, n));
                     }
                     if lock {
-                        let cur = imp.edit.lock.slots.get(k).copied().flatten();
+                        let cur = found.get(k).copied().flatten().map(|x| x.0);
+                        let mat = m.material.and_then(|x| imp.scene.materials.get(x)).map(|x| x.name.clone()).unwrap_or_else(|| "(none)".into());
                         let mut pick = cur;
                         ui.add_enabled_ui(!edited, |ui| {
-                            egui::ComboBox::from_id_salt(("slot", i, k)).width(200.0).selected_text(cur.map(|s| slot_label(&imp.edit.lock, s)).unwrap_or_else(|| "— left out —".into())).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut pick, None, "— left out —");
-                                for s in 0..imp.edit.lock.names.len() {
+                            egui::ComboBox::from_id_salt(("vmat", i, k)).width(220.0).selected_text(cur.map(|s| slot_label(&imp.edit.lock, s)).unwrap_or_else(|| format!("{mat} (not vanilla)"))).show_ui(ui, |ui| {
+                                for s in 0..imp.edit.lock.vanilla_names.len() {
                                     ui.selectable_value(&mut pick, Some(s), slot_label(&imp.edit.lock, s));
                                 }
                             });
-                        });
-                        if pick != cur {
-                            ch.push(Change::Slot(k, pick));
+                        })
+                        .response
+                        .on_hover_text(format!("Its Blender material is \"{mat}\". Picking a vanilla material gives the mesh a material with that name, as naming it so in Blender would"));
+                        if let Some(p) = pick.filter(|p| Some(*p) != cur) {
+                            ch.push(Change::MeshVanilla(k, p));
                         }
-                        ui.colored_label(th.text_dim, cur.map(|s| format!("game #{s}")).unwrap_or_default());
+                        ui.colored_label(th.text_dim, format!("game #{}", game_no(k)));
                     } else {
                         let cur = m.material.filter(|&x| x < imp.scene.materials.len());
                         let mut pick = cur;
@@ -299,11 +404,19 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize, edited: bool) {
         ui.label(egui::RichText::new("Materials").strong());
         if lock {
             let l = &imp.edit.lock;
-            egui::Grid::new(("editor_lockmats", i)).num_columns(3).striped(true).show(ui, |ui| {
-                for k in 0..l.names.len() {
+            ui.colored_label(th.text_dim, "The vanilla model's materials, in its order. Each is used by the meshes whose Blender material has its name.");
+            egui::Grid::new(("editor_lockmats", i)).num_columns(4).striped(true).show(ui, |ui| {
+                for k in 0..l.vanilla_names.len() {
                     ui.label(format!("#{k}"));
-                    if let Some(n) = name_box(ui, &mut imp.edit.bufs, (3, k), &l.names[k], !edited) {
-                        ch.push(Change::LockName(k, n));
+                    ui.label(&l.vanilla_names[k]);
+                    let users: Vec<&str> = (0..imp.scene.meshes.len()).filter(|&x| found.get(x).copied().flatten().map(|y| y.0) == Some(k)).map(|x| imp.scene.meshes[x].name.as_str()).collect();
+                    let vs = l.vanilla_shapes.get(k).copied().unwrap_or(1).max(1);
+                    if users.is_empty() {
+                        ui.colored_label(WARN, "⚠ no mesh");
+                    } else if users.len() > vs {
+                        ui.colored_label(WARN, format!("⚠ {} meshes (vanilla {vs}): {}", users.len(), users.join(", ")));
+                    } else {
+                        ui.label(users.join(", "));
                     }
                     let tex: Vec<String> = l.mat_tex.get(k).map(|v| v.iter().map(|&t| l.tex_names.get(t).cloned().unwrap_or_default()).collect()).unwrap_or_default();
                     let why = link.and_then(|x| x.uses.iter().find(|u| u.0 as usize == k)).map(|u| format!("{}; ", u.1)).unwrap_or_default();
@@ -385,13 +498,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize, edited: bool) {
     let imp = &mut app.imports[i];
     for c in ch {
         match c {
-            Change::LockOn(on) => imp.edit.lock.on = on,
-            Change::Slot(k, s) => {
-                if let Some(x) = imp.edit.lock.slots.get_mut(k) {
-                    *x = s;
-                }
-            }
-            Change::LockName(k, n) => imp.edit.lock.names[k] = n,
+            Change::LockOn(on) => imp.edit.lock.user = Some(on),
             Change::LockTexName(k, n) => imp.edit.lock.tex_names[k] = n,
             Change::LockTexPc(k) => match picture_from_pc() {
                 Some(Ok(img)) => {
@@ -404,6 +511,17 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize, edited: bool) {
                 let s = Arc::make_mut(&mut imp.scene);
                 match c {
                     Change::MeshName(k, n) => s.meshes[k].name = n,
+                    Change::MeshVanilla(k, v) => {
+                        let want = imp.edit.lock.vanilla_names[v].clone();
+                        let at = match s.materials.iter().position(|x| x.name == want) {
+                            Some(x) => x,
+                            None => {
+                                s.materials.push(cubify_formats::import::Material { name: want, ..Default::default() });
+                                s.materials.len() - 1
+                            }
+                        };
+                        s.meshes[k].material = Some(at);
+                    }
                     Change::MeshMat(k, m) => s.meshes[k].material = m,
                     Change::MatName(k, n) => s.materials[k].name = n,
                     Change::MatTex(k, t) => s.materials[k].image = t,

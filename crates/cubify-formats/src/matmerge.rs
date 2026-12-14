@@ -309,21 +309,10 @@ pub fn material_names(d: &[u8]) -> Result<Vec<String>, FormatError> {
     Ok(Mat3::read(d)?.names)
 }
 
-/// Copies material `name` from `donor` into `target`, exactly as Nintendo set it up (every TEV stage, colour, blend and
-/// texture setting), with the textures it uses. Textures the stage shares (no pixels in the room) stay shared.
-/// Returns the new model and the new material's number. When the target already has a material with `new_name`,
-/// nothing is copied and that material's number comes back.
-pub fn add_material(target: &[u8], donor: &[u8], name: &str, new_name: &str) -> Result<(Vec<u8>, usize, bool), FormatError> {
-    let mut t = Mat3::read(target)?;
-    if let Some(i) = t.names.iter().position(|n| n == new_name) {
-        return Ok((target.to_vec(), i, false));
-    }
-    let dm = Mat3::read(donor)?;
-    let mi = dm.names.iter().position(|n| n == name).ok_or_else(|| FormatError(format!("the donor has no material {name} (it has {})", dm.names.join(", "))))?;
+/// Copies donor material `mi`'s entry (every setting it points at, and its textures) into `t` as a new entry.
+fn import_entry(t: &mut Mat3, dm: &Mat3, mi: usize, texs: &mut Vec<TexBlob>, dtex: &[TexBlob]) -> Result<usize, FormatError> {
     let de = dm.entry_of(mi)?;
     let src = dm.entry(de)?.to_vec();
-    let mut texs = read_textures(target)?;
-    let dtex = read_textures(donor)?;
     let mut e = src.clone();
     for &(at, cnt, wid, k) in &FIELDS {
         for j in 0..cnt {
@@ -341,7 +330,7 @@ pub fn add_material(target: &[u8], donor: &[u8], name: &str, new_name: &str) -> 
             let mut v = v.to_vec();
             if k == 15 {
                 let tn = u16::from_be_bytes([v[0], v[1]]) as usize;
-                let blob = dtex.get(tn).ok_or_else(|| FormatError(format!("{name} uses texture {tn}, which the donor doesn't have")))?;
+                let blob = dtex.get(tn).ok_or_else(|| FormatError(format!("{} uses texture {tn}, which the donor doesn't have", dm.names.get(mi).cloned().unwrap_or_default())))?;
                 let at = match texs.iter().position(|b| b.same(blob)) {
                     Some(i) => i,
                     None => {
@@ -366,6 +355,23 @@ pub fn add_material(target: &[u8], donor: &[u8], name: &str, new_name: &str) -> 
     entries.truncate(entries.len() / ENTRY * ENTRY);
     let new_entry = entries.len() / ENTRY;
     entries.extend_from_slice(&e);
+    Ok(new_entry)
+}
+
+/// Copies material `name` from `donor` into `target`, exactly as Nintendo set it up (every TEV stage, colour, blend and
+/// texture setting), with the textures it uses. Textures the stage shares (no pixels in the room) stay shared.
+/// Returns the new model and the new material's number. When the target already has a material with `new_name`,
+/// nothing is copied and that material's number comes back.
+pub fn add_material(target: &[u8], donor: &[u8], name: &str, new_name: &str) -> Result<(Vec<u8>, usize, bool), FormatError> {
+    let mut t = Mat3::read(target)?;
+    if let Some(i) = t.names.iter().position(|n| n == new_name) {
+        return Ok((target.to_vec(), i, false));
+    }
+    let dm = Mat3::read(donor)?;
+    let mi = dm.names.iter().position(|n| n == name).ok_or_else(|| FormatError(format!("the donor has no material {name} (it has {})", dm.names.join(", "))))?;
+    let mut texs = read_textures(target)?;
+    let dtex = read_textures(donor)?;
+    let new_entry = import_entry(&mut t, &dm, mi, &mut texs, &dtex)?;
     let remap = t.tables[1].get_or_insert_with(Vec::new);
     remap.truncate(2 * t.count as usize);
     remap.extend_from_slice(&(new_entry as u16).to_be_bytes());
@@ -390,6 +396,64 @@ pub fn add_material(target: &[u8], donor: &[u8], name: &str, new_name: &str) -> 
     t.names.push(new_name.to_string());
     let out = replace_sections(target, &[(b"MAT3", t.write()), (b"TEX1", write_textures(&texs))])?;
     Ok((out, index, true))
+}
+
+/// SuperBMD's materials file in strict order, with the vanilla model as the file: output material `i` is vanilla
+/// material `map[i]` exactly as Nintendo made it (its settings and textures), or, when `map[i]` is None, the built
+/// model's own material `i` (from Blender). Textures are the vanilla ones (renamed by `tex_names`) plus the ones the
+/// Blender materials use.
+pub fn superbmd_materials(built: &[u8], vanilla: &[u8], map: &[Option<usize>], tex_names: &[String]) -> Result<Vec<u8>, FormatError> {
+    let v = Mat3::read(vanilla)?;
+    let d = Mat3::read(built)?;
+    if d.count as usize != map.len() {
+        return err(format!("the model has {} materials and {} were matched", d.count, map.len()));
+    }
+    let mut t = v.clone();
+    let mut texs = read_textures(vanilla)?;
+    for (k, n) in tex_names.iter().enumerate() {
+        if let Some(x) = texs.get_mut(k) {
+            x.name = n.clone();
+        }
+    }
+    let dtex = read_textures(built)?;
+    let vind = v.tables[3].clone().filter(|x| x.len() >= v.count as usize * IND);
+    let dind = d.tables[3].clone().filter(|x| x.len() >= d.count as usize * IND);
+    let (mut remap, mut names, mut ind) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, m) in map.iter().enumerate() {
+        match *m {
+            Some(k) => {
+                let k = k.min(v.count as usize - 1);
+                remap.extend_from_slice(&(v.entry_of(k)? as u16).to_be_bytes());
+                names.push(v.names[k].clone());
+                if let Some(x) = &vind {
+                    ind.extend_from_slice(&x[k * IND..(k + 1) * IND]);
+                }
+            }
+            None => {
+                let e = import_entry(&mut t, &d, i, &mut texs, &dtex)?;
+                remap.extend_from_slice(&(e as u16).to_be_bytes());
+                names.push(d.names[i].clone());
+                if let Some(x) = &vind {
+                    match &dind {
+                        Some(y) => ind.extend_from_slice(&y[i * IND..(i + 1) * IND]),
+                        None => {
+                            let mut off = x[..IND].to_vec();
+                            off[0] = 0;
+                            off[1] = 0;
+                            ind.extend_from_slice(&off);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    t.count = map.len() as u16;
+    t.tables[1] = Some(remap);
+    t.names = names;
+    if vind.is_some() {
+        t.tables[3] = Some(ind);
+    }
+    replace_sections(built, &[(b"MAT3", t.write()), (b"TEX1", write_textures(&texs))])
 }
 
 #[cfg(test)]

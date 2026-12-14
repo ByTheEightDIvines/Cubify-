@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use crate::anim::{Anim, Kind};
 use crate::bmd::Bmd;
 use crate::bytes::FormatError;
-use crate::matmerge::{self, Mat3};
+use crate::matmerge;
 use crate::texedit::NewTexture;
 
 /// A name the game can store: ASCII, no control characters. Everything else (spaces, dots…) is kept as typed.
@@ -198,23 +198,11 @@ pub fn warp_problems(b: &Bmd) -> Vec<String> {
     out
 }
 
-/// Puts the vanilla model's materials and textures (its MAT3 and TEX1, as Nintendo made them) into a model built with
-/// one shape per vanilla material, in the vanilla order. `names` renames materials, `tex_names` textures, and
-/// `tex_new` swaps a texture's picture.
-pub fn lock_materials(built: &[u8], vanilla: &[u8], names: &[String], tex_names: &[String], tex_new: &HashMap<usize, NewTexture>) -> Result<Vec<u8>, FormatError> {
-    let mut m = Mat3::read(vanilla)?;
-    for (k, n) in names.iter().enumerate() {
-        if let Some(x) = m.names.get_mut(k) {
-            *x = n.clone();
-        }
-    }
-    let mut t = matmerge::read_textures(vanilla)?;
-    for (k, n) in tex_names.iter().enumerate() {
-        if let Some(x) = t.get_mut(k) {
-            x.name = n.clone();
-        }
-    }
-    let out = matmerge::replace_sections(built, &[(b"MAT3", m.write()), (b"TEX1", matmerge::write_textures(&t))])?;
+/// SuperBMD with the vanilla model as its materials file, in strict order: output material `i` is the vanilla
+/// material `map[i]` exactly as Nintendo made it, or the Blender one where `map[i]` is None. `tex_names` renames the
+/// vanilla textures and `tex_new` swaps a texture's picture.
+pub fn lock_materials(built: &[u8], vanilla: &[u8], map: &[Option<usize>], tex_names: &[String], tex_new: &HashMap<usize, NewTexture>) -> Result<Vec<u8>, FormatError> {
+    let out = matmerge::superbmd_materials(built, vanilla, map, tex_names)?;
     if tex_new.is_empty() {
         return Ok(out);
     }
@@ -249,7 +237,7 @@ mod tests {
 #[cfg(test)]
 mod lock_tests {
     use super::*;
-    use crate::import::{locked_scene, to_bmd, Image, Material, Mesh, Place, Scene, IDENT};
+    use crate::import::{to_bmd, Image, Material, Mesh, Place, Scene, IDENT};
 
     fn tri(material: Option<usize>, y: f32) -> Mesh {
         Mesh { name: "m".into(), object: "o".into(), material, pos: vec![[0.0, y, 0.0], [1.0, y, 0.0], [0.0, y + 1.0, 0.0]], tris: vec![[0, 1, 2]], ..Default::default() }
@@ -268,20 +256,51 @@ mod lock_tests {
         };
         let (vb, _) = to_bmd(&vanilla, place).unwrap();
         let v = crate::bmd::read(&vb, "vanilla").unwrap();
-        let mine = Scene { metres: 1.0, materials: vec![Material { name: "Skin.001".into(), ..Default::default() }], meshes: vec![tri(Some(0), 0.0), tri(Some(0), 3.0)], ..Default::default() };
         let names: Vec<String> = v.materials.iter().map(|m| m.name.clone()).collect();
-        let (s, empty) = locked_scene(&mine, &[Some(2), Some(0)], &names);
-        assert_eq!(empty, vec![1]);
+        // Blender: three meshes with materials named like the vanilla ones (out of order) and one of its own
+        let mine = Scene {
+            metres: 1.0,
+            images: vec![img("hatpic")],
+            materials: ["skin", "Tunic", "belt.001", "hat"].iter().enumerate().map(|(k, n)| Material { name: n.to_string(), image: if k == 3 { Some(0) } else { None }, ..Default::default() }).collect(),
+            meshes: vec![tri(Some(0), 0.0), tri(Some(1), 3.0), tri(Some(2), 6.0), tri(Some(3), 9.0)],
+            ..Default::default()
+        };
+        let (s, map) = crate::import::superbmd_scene(&mine, &names);
+        assert_eq!(map, vec![Some(0), Some(1), Some(2), None]);
         let (built, _) = to_bmd(&s, place).unwrap();
-        let out = lock_materials(&built, &vb, &names, &v.texture_names, &HashMap::new()).unwrap();
+        let out = lock_materials(&built, &vb, &map, &v.texture_names, &HashMap::new()).unwrap();
         let b = crate::bmd::read(&out, "locked").unwrap();
-        assert_eq!(b.materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["tunic", "belt", "skin"]);
-        assert_eq!(b.texture_names, v.texture_names);
-        assert!(order_problems(&b, &v, "vanilla.bmd").is_empty(), "{:?}", order_problems(&b, &v, "vanilla.bmd"));
-        assert!(duplicate_names(&b).is_empty());
-        assert!(warp_problems(&b).is_empty());
+        assert_eq!(b.materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["tunic", "belt", "skin", "hat"]);
+        for k in 0..3 {
+            let strip = |m: &crate::bmd::Material| {
+                let mut m = m.clone();
+                m.index = 0;
+                format!("{m:?}")
+            };
+            assert_eq!(strip(&b.materials[k]), strip(&v.materials[k]), "vanilla material {k} copied exactly");
+        }
+        assert_eq!(&b.texture_names[..2], &v.texture_names[..]);
+        assert!(b.texture_names.iter().any(|t| t == "hatpic"), "{:?}", b.texture_names);
+        assert_eq!(shapes_per_material(&b), vec![1, 1, 1, 1]);
+        let p = order_problems(&b, &v, "vanilla.bmd");
+        assert!(p.len() == 1 && p[0].contains("extra 1"), "{p:?}");
         let (_, rep) = crate::check::failsafe(&out, Some(&vb)).unwrap();
         assert!(rep.is_clean(), "{}", rep.summary());
+    }
+
+    #[test]
+    fn two_meshes_on_one_vanilla_material_are_flagged() {
+        let place = Place { scale: 1.0, up_z: false, align: IDENT };
+        let vanilla = Scene { metres: 1.0, materials: ["a", "b"].iter().map(|n| Material { name: n.to_string(), ..Default::default() }).collect(), meshes: vec![tri(Some(0), 0.0), tri(Some(1), 1.0)], ..Default::default() };
+        let (vb, _) = to_bmd(&vanilla, place).unwrap();
+        let v = crate::bmd::read(&vb, "vanilla").unwrap();
+        let names: Vec<String> = v.materials.iter().map(|m| m.name.clone()).collect();
+        let mine = Scene { metres: 1.0, materials: vec![Material { name: "a".into(), ..Default::default() }], meshes: vec![tri(Some(0), 0.0), tri(Some(0), 3.0)], ..Default::default() };
+        let (s, map) = crate::import::superbmd_scene(&mine, &names);
+        let (built, _) = to_bmd(&s, place).unwrap();
+        let b = crate::bmd::read(&lock_materials(&built, &vb, &map, &v.texture_names, &HashMap::new()).unwrap(), "x").unwrap();
+        let p = order_problems(&b, &v, "vanilla.bmd");
+        assert!(p.iter().any(|x| x.contains("Material #1 is named \"a\"")), "{p:?}");
     }
 
     #[test]

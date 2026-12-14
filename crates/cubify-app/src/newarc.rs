@@ -239,17 +239,13 @@ pub fn material_map(app: &App, i: usize) -> Result<Value, String> {
     let d = crate::importer::current(app, i)?;
     let b = bmd::read(&d, &imp.name).map_err(|e| e.to_string())?;
     let (stem, _, files) = archive(app, i)?;
-    let lock = imp.edit.lock.on && imp.vanilla.is_some();
+    let order = crate::editor::output_meshes(imp);
     let mats: Vec<Value> = b
         .materials
         .iter()
         .enumerate()
         .map(|(k, m)| {
-            let meshes: Vec<Value> = if lock {
-                imp.scene.meshes.iter().zip(&imp.edit.lock.slots).filter(|(_, s)| **s == Some(k)).map(|(x, _)| json!({ "mesh": x.name, "blender_object": x.object })).collect()
-            } else {
-                imp.scene.meshes.get(k).map(|x| vec![json!({ "mesh": x.name, "blender_object": x.object })]).unwrap_or_default()
-            };
+            let meshes: Vec<Value> = order.get(k).and_then(|&x| imp.scene.meshes.get(x)).map(|x| vec![json!({ "mesh": x.name, "blender_object": x.object })]).unwrap_or_default();
             let tex: Vec<Value> = m.tex_no.iter().flatten().map(|&t| json!({ "number": t, "name": b.texture_names.get(t as usize) })).collect();
             json!({ "number": k, "name": m.name, "meshes": meshes, "textures": tex })
         })
@@ -257,7 +253,7 @@ pub fn material_map(app: &App, i: usize) -> Result<Value, String> {
     Ok(json!({
         "archive": format!("{stem}.arc"),
         "load_with": format!("dComIfG_getObjectRes(\"{stem}\", file number) — or by file name"),
-        "note": "Cubify writes one material per mesh, so material numbers follow the mesh order. Mesh names are Cubify's (the game file has none).",
+        "note": "One material per mesh, as Blender exports them (and SuperBMD writes them). With Lock to vanilla materials they're in the vanilla order. Mesh names are Cubify's (the game file has none).",
         "materials": mats,
         "textures": b.texture_names.iter().enumerate().map(|(k, n)| json!({ "number": k, "name": n })).collect::<Vec<_>>(),
         "files": files.iter().map(|(n, p)| json!({ "number": n, "path": p })).collect::<Vec<_>>(),
@@ -313,9 +309,13 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize) {
 
         ui.label(egui::RichText::new("Whose code loads it?").strong());
         ui.colored_label(th.text_dim, "Asked because code that finds materials by number needs them in a fixed order.");
-        radio(ui, &th, &mut na.code, Code::Custom, "Fully custom actor (your own code)", "Names and order are yours. Save the material map so your code knows each number.");
-        if radio(ui, &th, &mut na.code, Code::Vanilla, "A vanilla actor's code", "That actor's code finds materials by number: the count and order are checked against its vanilla model.") && na.vanilla.is_none() {
+        let before = (na.code, na.vanilla.as_ref().map(|v| v.1.clone()));
+        radio(ui, &th, &mut na.code, Code::Custom, "Fully custom actor (your own code)", "Names and order are yours: no vanilla code reads them, so Lock to vanilla materials is off (Borrow vanilla materials is there if you want a vanilla model's exact look). Save the material map so your code knows each number.");
+        if radio(ui, &th, &mut na.code, Code::Vanilla, "A vanilla actor's code", "That actor's code finds materials by number, so Lock to vanilla materials turns on (in Meshes, materials & textures) and the count and order are checked against its vanilla model.") && na.vanilla.is_none() {
             na.vanilla = matched;
+        }
+        if before != (na.code, na.vanilla.as_ref().map(|v| v.1.clone())) {
+            act = Some("rebuild");
         }
         if na.code == Code::Vanilla {
             ui.horizontal_wrapped(|ui| {
@@ -377,7 +377,15 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize) {
         }
     }
     let msg = match act {
-        Some("vanilla") => pick_vanilla(app, i),
+        Some("vanilla") => {
+            let r = pick_vanilla(app, i);
+            crate::importer::rebuild_pub(app, i);
+            r
+        }
+        Some("rebuild") => {
+            crate::importer::rebuild_pub(app, i);
+            Ok(String::new())
+        }
         Some("anim_arc") => {
             let mut dlg = rfd::FileDialog::new().add_filter("Game archive", &["arc", "szs"]);
             if let Some(d) = crate::replace::dump_folder().and_then(|d| crate::replace::res_dir(&d)) {
@@ -435,29 +443,43 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "Lock to vanilla materials (Replace in archive, and any matched model)",
+        "Lock to vanilla materials (works like SuperBMD)",
         &[
-            ("What it does", "Like SuperBMD with a materials file: the model keeps the vanilla model's own materials and textures, in the vanilla order, exactly as Nintendo made them. You give each of your meshes one of them. Vanilla actor code finds materials by number, so a different count or order can crash."),
-            ("…left out", "A mesh given no vanilla material is not in the model."),
-            ("…hidden placeholder", "A vanilla material none of your meshes use gets a zero-size triangle, so code that shows or hides its mesh doesn't crash."),
-            ("Vanilla material #N renamed", "Vanilla code and animations look for the vanilla name; renaming breaks those lookups."),
-            ("Replace from PC (textures)", "Swaps that texture's picture. Every material using the texture changes."),
+            ("What it does", "Works like SuperBMD with a materials file in strict order, the vanilla model being the file. Each mesh keeps its own material, as Blender exports it. A Blender material with a vanilla material's name gets that vanilla material exactly as Nintendo made it: its settings and all its textures. The materials are then put in the vanilla order. Nothing is merged and nothing is made up."),
+            ("When it's on", "Replace in archive, and a new archive with \"A vanilla actor's code\": that code finds materials by number, so they must line up. On by default there."),
+            ("When it's off", "A fully custom actor or a prop: your own code draws it, so its materials don't have to match anything. The lock is then \"Borrow vanilla materials (optional)\", off by default: turn it on only to use a vanilla model's exact look."),
+            ("Assigning a mesh", "Name its material in Blender like the vanilla one, or pick the vanilla material in the mesh's list (which does the same). One mesh per vanilla material, as in vanilla."),
+            ("…was matched … ignoring capitals / Blender's duplicate number / by dropping leading characters", "The name wasn't exact, so it was matched the way SuperBMD does (including its trim of exporter prefixes such as m_). Just a note: check it's the material you meant."),
+            ("…isn't one of the vanilla model's", "That material keeps its Blender settings and goes after the vanilla ones. SuperBMD's strict order would stop here."),
+            ("Vanilla material #N … has no mesh", "It's left out, so every material after it moves down a number: code using #N or later gets the wrong material, or reads past the end and crashes. Give it a mesh."),
+            ("Vanilla material #N … draws 1 mesh in vanilla and 2 of yours use it", "Each mesh gets its own copy, so every material after it moves up: the model no longer matches vanilla. Give each mesh its own vanilla material."),
+            ("…materials and the vanilla model has …", "The counts differ. SuperBMD's strict order needs the same count."),
+            ("Replace from PC (textures)", "Swaps a vanilla texture's picture. Every material using that texture changes. A material can't be moved to a different vanilla texture."),
+            ("One UV set", "Your meshes carry one set of texture coordinates. A vanilla material that reads a second set maps its textures wrong on your mesh (it doesn't crash)."),
+        ],
+    ),
+    (
+        "Materials without the lock",
+        &[
+            ("One material per mesh", "As Blender exports them: the game's material numbers follow the mesh order (shown as game #N)."),
+            ("One texture per material", "A material made from your Blender file gets one texture (its first). Vanilla materials under the lock keep all of theirs."),
         ],
     ),
     (
         "Link material flag",
         &[
             ("What it is", "Link's code uses fixed material numbers on each of his models: tinting when he's wet, showing and hiding pieces (hookshot aim, boots, the Zora mask) and hand poses. Cubify knows them for every outfit: Kmdl al.bmd (18), Zmdl zl.bmd (14), Mmdl ml.bmd (13), Bmdl bl.bmd (8), the hats (al_head 1, zl_head 2, ml_head 3, bl_head 1), the hands (al_hands, bl_hands: 11) and the wolf (wl.bmd: 6)."),
-            ("…reads past the end, which crashes", "The model has fewer materials than Link's code uses. Turn on Lock to vanilla materials."),
-            ("…have no mesh", "Link's code shows and hides those materials' meshes. Give each one a mesh (the lock adds placeholders)."),
+            ("…reads past the end, which crashes", "The model has fewer materials than Link's code uses. Turn on Lock to vanilla materials and give every vanilla material a mesh."),
+            ("…have no mesh", "Link's code shows and hides those materials' meshes, so each needs one."),
+            ("Material #N is named …, vanilla's #N is …", "The materials don't line up with vanilla: usually a vanilla material with no mesh, or two meshes on one. Link's code would tint or hide the wrong piece."),
             ("Where vanilla comes from", "Your game dump or the file you pick. Cubify can't tell a modded file from a vanilla one, so check against a clean dump."),
         ],
     ),
     (
         "Whose code loads it? (new archive)",
         &[
-            ("Fully custom actor (your own code)", "Names and order are yours. Checked: two materials with one name. Save the material map for your code."),
-            ("A vanilla actor's code", "Checked against the vanilla model you pick: fewer materials (can crash), a different name at a number, more materials (just a note), materials with no mesh. Vanilla code only loads the archive names written into it."),
+            ("Fully custom actor (your own code)", "Names and order are yours, so the lock is off (Borrow vanilla materials is optional). Checked: two materials with one name. Save the material map for your code."),
+            ("A vanilla actor's code", "Turns on Lock to vanilla materials. Checked against the vanilla model you pick: fewer materials (can crash), a different name at a number, more materials (just a note), materials with no mesh. Vanilla code only loads the archive names written into it."),
             ("Two or more materials are named …", "A lookup by name only finds the first."),
         ],
     ),

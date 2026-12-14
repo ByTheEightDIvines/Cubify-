@@ -249,46 +249,52 @@ pub fn name_meshes(s: &mut Scene) {
     }
 }
 
-/// One mesh per slot of a locked (vanilla) material list: the meshes given each slot drawn as one, and an empty slot
-/// a single hidden (zero-size) triangle so its material still has a mesh. Returns the scene and the empty slots.
-pub fn locked_scene(scene: &Scene, slots: &[Option<usize>], names: &[String]) -> (Scene, Vec<usize>) {
-    let mut out = Scene { meshes: Vec::new(), materials: Vec::new(), images: Vec::new(), joints: scene.joints.clone(), up_z: scene.up_z, metres: scene.metres, warnings: scene.warnings.clone() };
-    let mut empty = Vec::new();
-    let skinned = scene.meshes.iter().any(|m| !m.skin.is_empty());
-    for (k, n) in names.iter().enumerate() {
-        out.materials.push(Material { name: n.clone(), ..Default::default() });
-        let mut mm = Mesh { name: n.clone(), object: n.clone(), material: Some(k), ..Default::default() };
-        for (mi, m) in scene.meshes.iter().enumerate() {
-            if slots.get(mi).copied().flatten() != Some(k) {
-                continue;
-            }
-            let base = mm.pos.len() as u32;
-            let nrm = if m.nrm.len() == m.pos.len() { m.nrm.clone() } else { smooth_normals(m) };
-            for v in 0..m.pos.len() {
-                mm.pos.push(m.pos[v]);
-                mm.nrm.push(nrm[v]);
-                mm.uv.push(m.uv.get(v).copied().unwrap_or([0.0, 0.0]));
-                mm.col.push(m.col.get(v).copied().unwrap_or([1.0; 4]));
-                if skinned {
-                    mm.skin.push(m.skin.get(v).cloned().unwrap_or_default());
-                }
-            }
-            mm.tris.extend(m.tris.iter().map(|t| t.map(|x| x + base)));
-        }
-        if mm.tris.is_empty() {
-            empty.push(k);
-            mm.pos = vec![[0.0; 3]; 3];
-            mm.nrm = vec![[0.0, 1.0, 0.0]; 3];
-            mm.uv = vec![[0.0, 0.0]; 3];
-            mm.col = vec![[1.0; 4]; 3];
-            if skinned {
-                mm.skin = vec![Vec::new(); 3];
-            }
-            mm.tris = vec![[0, 1, 2]];
-        }
-        out.meshes.push(mm);
+/// How a Blender material name was matched to a vanilla one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matched {
+    Exact,
+    Case,
+    BlenderNumber,
+    /// SuperBMD's trim: leading characters dropped until the name matches (exporter prefixes such as "m_").
+    Trimmed,
+}
+
+/// The vanilla material a Blender material name stands for, as SuperBMD finds a materials-file entry by name.
+pub fn match_material(name: &str, vanilla: &[String]) -> Option<(usize, Matched)> {
+    if let Some(k) = vanilla.iter().position(|v| v == name) {
+        return Some((k, Matched::Exact));
     }
-    (out, empty)
+    if let Some(k) = vanilla.iter().position(|v| v.eq_ignore_ascii_case(name)) {
+        return Some((k, Matched::Case));
+    }
+    let bare = crate::fit::without_dup(name);
+    if bare != name {
+        if let Some(k) = vanilla.iter().position(|v| v == bare) {
+            return Some((k, Matched::BlenderNumber));
+        }
+    }
+    let san = |x: &str| x.replace(['(', ')'], "_");
+    let mut t = san(name.trim_end_matches("-material"));
+    while t.chars().count() > 1 {
+        t = t.chars().skip(1).collect();
+        if let Some(k) = vanilla.iter().position(|v| san(v) == t) {
+            return Some((k, Matched::Trimmed));
+        }
+    }
+    None
+}
+
+/// SuperBMD's strict material order: every mesh keeps its own material (one per mesh, as Blender exports them), and
+/// the meshes are sorted so each one's material sits at the number of the vanilla material it matches by name.
+/// Meshes whose material matches none come last. Returns the sorted scene and, for each of its meshes, the vanilla
+/// material it matched.
+pub fn superbmd_scene(scene: &Scene, vanilla: &[String]) -> (Scene, Vec<Option<usize>>) {
+    let m: Vec<Option<usize>> = scene.meshes.iter().map(|x| x.material.and_then(|i| scene.materials.get(i)).and_then(|mm| match_material(&mm.name, vanilla)).map(|r| r.0)).collect();
+    let mut order: Vec<usize> = (0..scene.meshes.len()).collect();
+    order.sort_by_key(|&i| (m[i].unwrap_or(usize::MAX), i));
+    let mut out = scene.clone();
+    out.meshes = order.iter().map(|&i| scene.meshes[i].clone()).collect();
+    (out, order.iter().map(|&i| m[i]).collect())
 }
 
 pub fn load_image(path: &str, load: Load, decode: Decode, warnings: &mut Vec<String>) -> Option<Image> {
@@ -731,16 +737,16 @@ mod name_tests {
     }
 
     #[test]
-    fn locked_scene_has_one_mesh_per_slot() {
-        let s = Scene { metres: 1.0, materials: vec![Material::default()], meshes: vec![tri("A", Some(0)), tri("B", Some(0)), tri("C", Some(0))], ..Default::default() };
-        let names: Vec<String> = ["m0", "m1", "m2"].iter().map(|x| x.to_string()).collect();
-        let (l, empty) = locked_scene(&s, &[Some(2), Some(2), None], &names);
-        assert_eq!(l.meshes.len(), 3);
-        assert_eq!(l.meshes[2].tris.len(), 2);
-        assert_eq!(empty, vec![0, 1]);
-        let (d, _) = to_bmd(&l, Place { scale: 1.0, up_z: false, align: IDENT }).unwrap();
-        let b = bmd::read(&d, "t").unwrap();
-        assert_eq!(b.materials.len(), 3);
-        assert_eq!(crate::fit::shapes_per_material(&b), vec![1, 1, 1]);
+    fn materials_match_by_name_like_superbmd() {
+        let v: Vec<String> = ["al_tunic", "al_belt", "al_skin(1)"].iter().map(|x| x.to_string()).collect();
+        assert_eq!(match_material("al_belt", &v), Some((1, Matched::Exact)));
+        assert_eq!(match_material("AL_BELT", &v), Some((1, Matched::Case)));
+        assert_eq!(match_material("al_tunic.001", &v), Some((0, Matched::BlenderNumber)));
+        assert_eq!(match_material("m_al_skin_1_-material", &v), Some((2, Matched::Trimmed)));
+        assert_eq!(match_material("hat", &v), None);
+        let s = Scene { metres: 1.0, materials: vec![Material { name: "al_belt".into(), ..Default::default() }, Material { name: "al_tunic".into(), ..Default::default() }, Material { name: "hat".into(), ..Default::default() }], meshes: vec![tri("A", Some(2)), tri("B", Some(0)), tri("C", Some(1))], ..Default::default() };
+        let (o, map) = superbmd_scene(&s, &v);
+        assert_eq!(o.meshes.iter().map(|m| m.object.as_str()).collect::<Vec<_>>(), ["C", "B", "A"]);
+        assert_eq!(map, vec![Some(0), Some(1), None]);
     }
 }

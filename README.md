@@ -52,8 +52,10 @@ from other programs, puts them where the game expects them, and packs everything
 - **Meshes, materials & textures**: names and assignments as in Blender (a mesh takes its Blender object's name),
   rename them, give each mesh a material and each material a texture, including pictures from your PC. Warns about
   Blender's `.001` names and anything that can't match Blender exactly
-- **Lock to vanilla materials** (like SuperBMD's materials file): the vanilla model's own materials and textures, in
-  its order, with each of your meshes given one of them, because vanilla actor code finds materials by number
+- **Lock to vanilla materials** (works like SuperBMD with a materials file in strict order): each mesh keeps its own
+  material, a Blender material named like a vanilla one gets that vanilla material exactly, and they go in the
+  vanilla order. On by default for Replace in archive and for new archives drawn by a vanilla actor's code; for your
+  own actors it's an optional *Borrow vanilla materials*. Anything that doesn't line up with vanilla is flagged
 - **Link material flag**: the material numbers Link's code uses on every outfit (Kmdl `al`, Zmdl `zl`, Mmdl `ml`,
   Bmdl `bl`, the hats, hands and wolf), shown in the Link auto-rigger with a warning for anything that would crash
 - **Add to .dusk as a new archive**: say whose code loads it (your own actor or a vanilla actor's), where its

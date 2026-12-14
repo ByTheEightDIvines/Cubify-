@@ -567,7 +567,7 @@ pub fn checks(app: &App, i: usize) -> Vec<String> {
         Err(e) => return vec![format!("the model couldn't be read for the checks: {e}")],
     };
     out.extend(cubify_formats::fit::link_problems(&r.member, &b));
-    if !imp.edit.lock.on {
+    if !crate::editor::locked(imp) {
         if let Some(vb) = vanilla_bytes(app, i).and_then(|v| bmd::read(&v, &r.member).ok()) {
             let short = r.member.rsplit('/').next().unwrap_or(&r.member).to_string();
             out.extend(cubify_formats::fit::order_problems(&b, &vb, &short));
@@ -776,6 +776,11 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui, i: usize) {
     });
     if let Some(r) = &has {
         ui.colored_label(th.text_dim, format!("Replaces {} in {}", r.member, r.arc.display()));
+        ui.colored_label(th.text_dim, if crate::editor::locked(&app.imports[i]) {
+            "Lock to vanilla materials is on (Meshes, materials & textures above): the game's own code draws this model and finds its materials by number, so name your Blender materials like the vanilla ones."
+        } else {
+            "Lock to vanilla materials is off: the game's own code draws this model and finds its materials by number, so turn it on in Meshes, materials & textures above unless you know they line up."
+        });
         if let Some(p) = app.imports[i].vanilla.as_mut() {
             ui.label("Fine-tune (on top of the match)");
             let mut ch = false;
