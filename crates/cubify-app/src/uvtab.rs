@@ -457,6 +457,10 @@ pub fn run(app: &mut App, name: &str) {
             0 => "Pick some faces first".into(),
             _ => "Laid the selection out as the camera sees it".into(),
         },
+        "Match neighbours" => match uv::match_neighbours(m, set) {
+            0 => "Pick faces next to faces that already have the texture".into(),
+            n => format!("Laid the texture on {n} faces the way the faces round them have it"),
+        },
         "Mark seam" => format!("Marked {} seam edges", uv::set_seams(m, true)),
         "Clear seam" => format!("Cleared {} seam edges", uv::set_seams(m, false)),
         "Seams from texture" => {
@@ -609,6 +613,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 ("Flip up/down", "Mirror the picked pieces top to bottom"),
                 ("Turn 90°", "Turn the picked pieces a quarter turn"),
                 ("Fit to square", "Scale and move the picked pieces to fill the texture"),
+                ("Match neighbours", "Lay the picked faces' texture (and vertex colour) on so it carries on from the faces round them, e.g. after filling a hole in the ground"),
             ] {
                 if b(ui, op, help) {
                     run(app, op);

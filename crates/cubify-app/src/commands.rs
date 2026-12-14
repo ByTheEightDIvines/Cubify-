@@ -74,6 +74,8 @@ pub fn run(app: &mut App, rs: &RenderState, link: &Link, cmd: &Command) -> Value
         }
         n if n.starts_with("build_") => crate::build::run(app, rs, n, b),
         n if crate::scenery::COMMANDS.contains(&n) => crate::scenery::run(app, rs, n, b),
+        n if crate::coledit::COMMANDS.contains(&n) => crate::coledit::run(app, n, b),
+        n if crate::uictl::COMMANDS.contains(&n) => Err(format!("{n} works through the AI link only (it answers after the window has seen the input)")),
         "__bad_json" => Err(format!("the command file is not valid JSON: {}", b["error"].as_str().unwrap_or(""))),
         "" => Err("no \"cmd\" in the command".into()),
         other => Err(format!("unknown command \"{other}\"")),
@@ -902,11 +904,25 @@ fn shape_cmd(app: &mut App, b: &Value) -> Res {
     if app.shape.session.is_none() {
         return Err("edit a model first".into());
     }
-    if let Some(op) = b.get("select").and_then(|v| v.as_str()) {
-        crate::shape::select_op(app, op);
+    let mut extra = Value::Null;
+    match b.get("select") {
+        Some(Value::String(op)) => crate::shape::select_op(app, op),
+        Some(spec @ Value::Object(_)) => extra = crate::shapex::select(app, spec)?,
+        _ => {}
     }
-    if let Some(t) = b.get("tool").and_then(|v| v.as_str()) {
-        crate::shape::run_tool(app, t);
+    if ["move", "rotate", "scale", "set"].iter().any(|k| b.get(*k).is_some()) {
+        extra = crate::shapex::transform(app, b)?;
+    }
+    match (b.get("tool").and_then(|v| v.as_str()), b.get("fill_shape").and_then(|v| v.as_u64())) {
+        (Some("Fill"), Some(sh)) => {
+            let s = app.shape.session.as_mut().expect("session");
+            crate::shape::record(s, "Fill");
+            let (n, followed) = cubify_mesh::tools::fill_report(&mut s.mesh, Some(sh as u32));
+            s.changed();
+            app.shape.msg = format!("Fill: {n} faces made in shape {sh} ({})", if followed { "along the hole's own edge" } else { "the points don't make one open edge of that shape: sorted round their middle" });
+        }
+        (Some(t), _) => crate::shape::run_tool(app, t),
+        _ => {}
     }
     if b.get("undo").and_then(|v| v.as_bool()) == Some(true) {
         crate::shape::undo(app);
@@ -914,7 +930,7 @@ fn shape_cmd(app: &mut App, b: &Value) -> Res {
     if b.get("redo").and_then(|v| v.as_bool()) == Some(true) {
         crate::shape::redo(app);
     }
-    Ok(json!({ "session": session_json(app), "message": app.shape.msg }))
+    Ok(json!({ "session": session_json(app), "message": app.shape.msg, "selection": crate::shapex::summary(app), "done": extra.get("done").cloned().unwrap_or(Value::Null) }))
 }
 
 fn uv_cmd(app: &mut App, b: &Value) -> Res {

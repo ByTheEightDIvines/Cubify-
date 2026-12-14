@@ -155,6 +155,7 @@ pub fn right_panel(app: &mut App, ctx: &egui::Context) {
             }
             crate::importer::panel(app, ui);
             crate::scenery::panel(app, ui);
+            crate::coledit::panel(app, ui);
             crate::theme::section(ui, &th, "Picked", "What you clicked in the view: its model, material and textures, and buttons to hide or isolate it", true, |ui| picked_ui(app, ui));
             crate::theme::section(ui, &th, "Time and weather", "The stage's time of day, weather, room and lighting switches", true, |ui| env_ui(app, ui));
             crate::theme::section(ui, &th, "Animations", "Play, pause and scrub the loaded animations", false, |ui| anim_ui(app, ui));

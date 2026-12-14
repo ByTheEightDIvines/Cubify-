@@ -7,6 +7,7 @@ pub mod check;
 pub mod gxtex;
 pub mod matmerge;
 pub mod import;
+pub mod kcl;
 pub mod rarc;
 pub mod scenery;
 pub mod skeleton;

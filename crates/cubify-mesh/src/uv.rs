@@ -595,3 +595,95 @@ mod tests {
         assert!(worst < 0.1, "curved strip stretched by {worst}");
     }
 }
+
+/// Carries on the texture of the faces round the selection: fits how the neighbouring faces (same shape, within a
+/// couple of rings) lay the texture over the surface (a flat projection: texture = a·x + b·z + c, on the two axes
+/// across the selection's main facing) and lays the selected faces the same way. Also takes the neighbours'
+/// vertex colour at the nearest point. Returns the number of faces changed (0 = too few neighbours).
+pub fn match_neighbours(m: &mut Mesh, set: usize) -> usize {
+    let faces = m.selected_faces();
+    if faces.is_empty() {
+        return 0;
+    }
+    let fs: HashSet<usize> = faces.iter().copied().collect();
+    let n = m.selection_normal();
+    let ax = if n[1].abs() >= n[0].abs() && n[1].abs() >= n[2].abs() { [0, 2] } else if n[0].abs() >= n[2].abs() { [1, 2] } else { [0, 1] };
+    let mut done = 0;
+    let shapes: HashSet<u32> = faces.iter().map(|&f| m.tris[f].shape).collect();
+    for shape in shapes {
+        let mine: Vec<usize> = faces.iter().copied().filter(|&f| m.tris[f].shape == shape).collect();
+        let mut pts: HashSet<u32> = mine.iter().flat_map(|&f| m.tri_points(&m.tris[f])).collect();
+        let mut near: Vec<usize> = Vec::new();
+        for _ in 0..3 {
+            near = (0..m.tris.len()).filter(|f| !fs.contains(f) && m.tris[*f].shape == shape && m.tri_points(&m.tris[*f]).iter().any(|p| pts.contains(p))).collect();
+            if near.len() >= 6 {
+                break;
+            }
+            for &f in &near {
+                pts.extend(m.tri_points(&m.tris[f]));
+            }
+        }
+        // least squares for u and v: [x z 1] -> uv
+        let mut ata = [[0f64; 3]; 3];
+        let mut atu = [[0f64; 3]; 2];
+        let mut samples: Vec<(V3, [f32; 4])> = Vec::new();
+        for &f in &near {
+            for &c in &m.tris[f].c {
+                let co = &m.corners[c as usize];
+                let p = m.points[co.point as usize];
+                let r = [p[ax[0]] as f64, p[ax[1]] as f64, 1.0];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        ata[i][j] += r[i] * r[j];
+                    }
+                    atu[0][i] += r[i] * co.uv[set][0] as f64;
+                    atu[1][i] += r[i] * co.uv[set][1] as f64;
+                }
+                samples.push((p, co.c0));
+            }
+        }
+        let Some(inv) = inv3(ata) else { continue };
+        let coef: Vec<[f64; 3]> = (0..2).map(|k| [0, 1, 2].map(|i| (0..3).map(|j| inv[i][j] * atu[k][j]).sum::<f64>())).collect();
+        // own corners for the selected faces, then lay them
+        let used_elsewhere: HashSet<u32> = (0..m.tris.len()).filter(|f| !fs.contains(f)).flat_map(|f| m.tris[f].c).collect();
+        for &f in &mine {
+            for k in 0..3 {
+                let c = m.tris[f].c[k];
+                let c = if used_elsewhere.contains(&c) {
+                    let p = m.corners[c as usize].point;
+                    let nc = m.clone_corner(c, p);
+                    Arc::make_mut(&mut m.tris)[f].c[k] = nc;
+                    nc
+                } else {
+                    c
+                };
+                let p = m.points[m.corners[c as usize].point as usize];
+                let r = [p[ax[0]] as f64, p[ax[1]] as f64, 1.0];
+                let uv = [(coef[0][0] * r[0] + coef[0][1] * r[1] + coef[0][2]) as f32, (coef[1][0] * r[0] + coef[1][1] * r[1] + coef[1][2]) as f32];
+                let col = samples.iter().min_by(|a, b| len(sub(a.0, p)).partial_cmp(&len(sub(b.0, p))).unwrap_or(std::cmp::Ordering::Equal)).map(|s| s.1);
+                let co = &mut Arc::make_mut(&mut m.corners)[c as usize];
+                co.uv[set] = uv;
+                if let Some(col) = col {
+                    co.c0 = col;
+                }
+            }
+            done += 1;
+        }
+    }
+    let pts: Vec<u32> = faces.iter().flat_map(|&f| m.tri_points(&m.tris[f])).collect();
+    m.mark_dirty(&pts);
+    done
+}
+
+fn inv3(a: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let d = 1.0 / det;
+    Some([
+        [(a[1][1] * a[2][2] - a[1][2] * a[2][1]) * d, (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * d, (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * d],
+        [(a[1][2] * a[2][0] - a[1][0] * a[2][2]) * d, (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * d, (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * d],
+        [(a[1][0] * a[2][1] - a[1][1] * a[2][0]) * d, (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * d, (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * d],
+    ])
+}

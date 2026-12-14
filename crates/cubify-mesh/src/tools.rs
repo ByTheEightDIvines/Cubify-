@@ -277,43 +277,198 @@ pub fn inset(m: &mut Mesh, amount: f32) -> usize {
     n
 }
 
+/// The selected points as one closed loop along the mesh's open edges (edges only one face uses), in order.
+fn boundary_loop(m: &Mesh, sel: &[u32], shape: u32) -> Option<Vec<u32>> {
+    let want: HashSet<u32> = sel.iter().copied().collect();
+    let mut count: HashMap<(u32, u32), u32> = HashMap::new();
+    for t in m.tris.iter().filter(|t| t.shape == shape) {
+        let p = m.tri_points(t);
+        for k in 0..3 {
+            let (a, b) = (p[k], p[(k + 1) % 3]);
+            if a != b {
+                *count.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+    }
+    let mut nb: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (&(a, b), &n) in &count {
+        if n == 1 && want.contains(&a) && want.contains(&b) {
+            nb.entry(a).or_default().push(b);
+            nb.entry(b).or_default().push(a);
+        }
+    }
+    // selected points that aren't on the hole's edge (none of their edges is open) are left out
+    if nb.len() < 3 || nb.values().any(|x| x.len() != 2) {
+        return None;
+    }
+    let start = *sel.iter().find(|p| nb.contains_key(p))?;
+    let mut ring = vec![start];
+    let mut prev = start;
+    let mut cur = nb[&start][0];
+    while cur != start {
+        ring.push(cur);
+        let next = if nb[&cur][0] != prev { nb[&cur][0] } else { nb[&cur][1] };
+        prev = cur;
+        cur = next;
+        if ring.len() > nb.len() {
+            return None;
+        }
+    }
+    (ring.len() == nb.len()).then_some(ring)
+}
+
+/// The hole's edge when several layers (shapes) border it: an edge between two selected points is on the hole's
+/// edge when every face using it (any shape) lies on the same side of it, seen along the fill's facing.
+fn boundary_loop_any(m: &Mesh, sel: &[u32], u: V3, v: V3) -> Option<Vec<u32>> {
+    let want: HashSet<u32> = sel.iter().copied().collect();
+    let flat = |p: u32| {
+        let q = m.points[p as usize];
+        [dot(q, u), dot(q, v)]
+    };
+    let mut sides: HashMap<(u32, u32), (bool, bool)> = HashMap::new();
+    for t in m.tris.iter() {
+        let p = m.tri_points(t);
+        for k in 0..3 {
+            let (a, b, c) = (p[k], p[(k + 1) % 3], p[(k + 2) % 3]);
+            if a == b || !want.contains(&a) || !want.contains(&b) {
+                continue;
+            }
+            let key = (a.min(b), a.max(b));
+            let (pa, pb, pc) = (flat(key.0), flat(key.1), flat(c));
+            let cr = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+            let e = sides.entry(key).or_insert((false, false));
+            if cr > 1e-3 {
+                e.0 = true;
+            } else if cr < -1e-3 {
+                e.1 = true;
+            }
+        }
+    }
+    let mut nb: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (&(a, b), &(l, r)) in &sides {
+        if l != r {
+            nb.entry(a).or_default().push(b);
+            nb.entry(b).or_default().push(a);
+        }
+    }
+    // selected points that aren't on the hole's edge (none of their edges is open) are left out
+    if nb.len() < 3 || nb.values().any(|x| x.len() != 2) {
+        return None;
+    }
+    let start = *sel.iter().find(|p| nb.contains_key(p))?;
+    let mut ring = vec![start];
+    let (mut prev, mut cur) = (start, nb[&start][0]);
+    while cur != start {
+        ring.push(cur);
+        let next = if nb[&cur][0] != prev { nb[&cur][0] } else { nb[&cur][1] };
+        prev = cur;
+        cur = next;
+        if ring.len() > nb.len() {
+            return None;
+        }
+    }
+    (ring.len() == nb.len()).then_some(ring)
+}
+
+/// Ear clipping of a simple polygon given in 2D (either winding); keeps the polygon's own order in each triangle.
+pub fn ear_clip(poly: &[[f32; 2]]) -> Option<Vec<[usize; 3]>> {
+    let n = poly.len();
+    if n < 3 {
+        return None;
+    }
+    let area: f32 = (0..n).map(|i| poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1]).sum();
+    let ccw = area > 0.0;
+    let cr = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut out = Vec::new();
+    while idx.len() > 3 {
+        let k_n = idx.len();
+        let mut cut = None;
+        for k in 0..k_n {
+            let (i0, i1, i2) = (idx[(k + k_n - 1) % k_n], idx[k], idx[(k + 1) % k_n]);
+            let c = cr(poly[i0], poly[i1], poly[i2]);
+            if (c > 0.0) != ccw || c.abs() < 1e-9 {
+                continue;
+            }
+            let blocked = idx.iter().any(|&j| {
+                if j == i0 || j == i1 || j == i2 {
+                    return false;
+                }
+                let p = poly[j];
+                let (d1, d2, d3) = (cr(poly[i0], poly[i1], p), cr(poly[i1], poly[i2], p), cr(poly[i2], poly[i0], p));
+                if ccw { d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0 } else { d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0 }
+            });
+            if !blocked {
+                cut = Some((k, [i0, i1, i2]));
+                break;
+            }
+        }
+        let (k, t) = cut?;
+        out.push(t);
+        idx.remove(k);
+    }
+    out.push([idx[0], idx[1], idx[2]]);
+    Some(out)
+}
+
 pub fn fill(m: &mut Mesh) -> usize {
+    fill_in(m, None)
+}
+
+/// Fill, with the new faces in the given shape (a model part / material), e.g. once for the ground and once for
+/// an overlay layer lying on it. None = the shape of the faces next to the hole.
+pub fn fill_in(m: &mut Mesh, want_shape: Option<u32>) -> usize {
+    fill_report(m, want_shape).0
+}
+
+/// Fill, also saying whether the outline was the hole's own edge (true) or points sorted round their middle.
+pub fn fill_report(m: &mut Mesh, want_shape: Option<u32>) -> (usize, bool) {
     let s = m.selected();
     if s.len() < 3 {
-        return 0;
+        return (0, false);
     }
+    let shape = want_shape.unwrap_or_else(|| m.tris.iter().find(|t| m.tri_points(t).iter().any(|p| s.contains(p))).map(|t| t.shape).unwrap_or(0));
     let centre = m.pivot();
     let n = m.selection_normal();
     let u = norm(if n[1].abs() < 0.9 { cross(n, [0.0, 1.0, 0.0]) } else { cross(n, [1.0, 0.0, 0.0]) });
     let v = cross(n, u);
-    let mut ring = s.clone();
-    ring.sort_by(|&a, &b| {
-        let ang = |p: u32| {
-            let d = sub(m.points[p as usize], centre);
-            dot(d, v).atan2(dot(d, u))
-        };
-        ang(a).partial_cmp(&ang(b)).unwrap_or(std::cmp::Ordering::Equal)
+    // the hole's own edge, walked in order (works for any outline, not only round ones); else by angle
+    let own = boundary_loop(m, &s, shape);
+    let own_shape = own.is_some();
+    let found = own.or_else(|| boundary_loop_any(m, &s, u, v));
+    let followed = found.is_some();
+    let mut ring = found.unwrap_or_else(|| {
+        let mut r = s.clone();
+        r.sort_by(|&a, &b| {
+            let ang = |p: u32| {
+                let d = sub(m.points[p as usize], centre);
+                dot(d, v).atan2(dot(d, u))
+            };
+            ang(a).partial_cmp(&ang(b)).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        r
     });
-    let mut reverse = false;
-    'look: for i in 0..ring.len() {
+    // the faces round the hole decide which way the new ones face (each edge votes): a face that already runs
+    // a -> b along the hole means the new one must run b -> a
+    let (mut same, mut against) = (0, 0);
+    for i in 0..ring.len() {
         let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-        for t in m.tris.iter() {
+        for t in m.tris.iter().filter(|t| t.shape == shape || !own_shape) {
             let p = m.tri_points(t);
             for k in 0..3 {
                 if p[k] == a && p[(k + 1) % 3] == b {
-                    reverse = true;
-                    break 'look;
-                }
-                if p[k] == b && p[(k + 1) % 3] == a {
-                    break 'look;
+                    same += 1;
+                } else if p[k] == b && p[(k + 1) % 3] == a {
+                    against += 1;
                 }
             }
         }
     }
+    let decided = same + against > 0;
+    let reverse = same > against;
     if reverse {
         ring.reverse();
     }
-    let shape = m.tris.iter().find(|t| m.tri_points(t).iter().any(|p| ring.contains(p))).map(|t| t.shape).unwrap_or(0);
     let mut new_tris = Vec::new();
     let mk = |m: &mut Mesh, p: u32| m.corner_for(p, shape);
     if ring.len() <= 4 {
@@ -324,22 +479,30 @@ pub fn fill(m: &mut Mesh) -> usize {
             new_tris.push(Tri { shape, c: [c[0], c[1], c[2]] });
             new_tris.push(Tri { shape, c: [c[0], c[2], c[3]] });
         }
+    } else if let Some(ears) = ear_clip(&ring.iter().map(|&p| { let d = sub(m.points[p as usize], centre); [dot(d, u), dot(d, v)] }).collect::<Vec<_>>()) {
+        // no new point in the middle: the hole is closed with its own corners only
+        let c: Vec<Option<u32>> = ring.iter().map(|&p| mk(m, p)).collect();
+        for [a, b, d] in ears {
+            if let (Some(a), Some(b), Some(d)) = (c[a], c[b], c[d]) {
+                new_tris.push(Tri { shape, c: [a, b, d] });
+            }
+        }
     } else {
         let cp = m.add_point(centre);
-        let Some(src) = mk(m, ring[0]) else { return 0 };
+        let Some(src) = mk(m, ring[0]) else { return (0, followed) };
         let cc = m.clone_corner(src, cp);
         for i in 0..ring.len() {
             let (Some(a), Some(b)) = (mk(m, ring[i]), mk(m, ring[(i + 1) % ring.len()])) else { continue };
             new_tris.push(Tri { shape, c: [cc, a, b] });
         }
     }
-    if m.winding < 0.0 {
+    if !decided && m.winding < 0.0 {
         new_tris.iter_mut().for_each(|t| t.c.swap(1, 2));
     }
     let k = new_tris.len();
     Arc::make_mut(&mut m.tris).extend(new_tris);
     m.mark_dirty(&ring);
-    k
+    (k, followed)
 }
 
 pub fn flip(m: &mut Mesh) -> usize {

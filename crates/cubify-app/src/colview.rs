@@ -4,6 +4,7 @@ use wgpu::util::DeviceExt;
 pub const FLOOR: [f32; 3] = [0.1, 0.95, 0.2];
 pub const CEILING: [f32; 3] = [1.0, 0.15, 0.15];
 pub const WALL: [f32; 3] = [0.2, 0.45, 1.0];
+pub const SELECTED: [f32; 3] = [1.0, 0.85, 0.1];
 
 pub struct ColState {
     pub show: bool,
@@ -33,6 +34,19 @@ impl ColState {
             let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             let y = if l > 0.0 { n[1] / l } else { 0.0 };
             let rgb = if y > 0.7 { FLOOR } else if y < -0.7 { CEILING } else { WALL };
+            for q in &p {
+                self.verts.extend_from_slice(&[q[0], q[1], q[2], rgb[0], rgb[1], rgb[2]]);
+            }
+        }
+        self.files += 1;
+        self.version += 1;
+    }
+    /// An edited collision file: its current triangles, the selected ones in yellow.
+    pub fn add_kcl(&mut self, k: &cubify_formats::kcl::Kcl, sel: &[bool]) {
+        for i in 0..k.prisms.len() {
+            let Some(p) = k.tri(i) else { continue };
+            let y = k.normal(i).map(|n| n[1]).unwrap_or(0.0);
+            let rgb = if sel.get(i).copied().unwrap_or(false) { SELECTED } else if y > 0.7 { FLOOR } else if y < -0.7 { CEILING } else { WALL };
             for q in &p {
                 self.verts.extend_from_slice(&[q[0], q[1], q[2], rgb[0], rgb[1], rgb[2]]);
             }

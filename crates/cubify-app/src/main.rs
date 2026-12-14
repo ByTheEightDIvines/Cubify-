@@ -2,6 +2,7 @@ mod console;
 mod gpt;
 mod mcp;
 mod shape;
+mod shapex;
 mod uvtab;
 mod painttab;
 mod projtab;
@@ -21,6 +22,8 @@ mod anim;
 mod bloom;
 mod build;
 mod camera;
+mod coledit;
+mod uictl;
 mod colview;
 mod commands;
 mod dusk;
@@ -116,6 +119,8 @@ struct App {
     imports: Vec<importer::Imported>,
     pieces: Vec<cubify_formats::scenery::Piece>,
     scen: scenery::ScenUi,
+    coledit: coledit::ColEdit,
+    uictl: uictl::UiCtl,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -484,6 +489,10 @@ impl App {
                 }
             }
         }
+        for (path, bytes) in coledit::changed_files(self, name)? {
+            lines.push(format!("{path}: collision written ({} bytes)", bytes.len()));
+            rep.insert(path, bytes);
+        }
         let bytes = rarc::write(arc, &rep).map_err(|e| e.to_string())?;
         std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
         Ok((rep.len(), lines))
@@ -545,6 +554,7 @@ impl App {
         self.player = Default::default();
         self.pending_anims.clear();
         self.archives.clear();
+        self.coledit = Default::default();
         self.gui.sel = None;
         if let Some(v) = self.view.as_mut() {
             v.models.clear();
@@ -582,6 +592,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.uictl.inject(raw);
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.themes.apply(ctx);
         let th = self.themes.theme().clone();
@@ -604,10 +618,21 @@ impl eframe::App for App {
             self.flush(rs);
             shape::refresh(self, rs);
             scenery::run_pending(self, rs);
+            coledit::run_pending(self);
             if let Some(mut link) = self.link.take() {
-                if let Some(cmd) = link.poll() {
-                    let answer = commands::run(self, rs, &link, &cmd);
-                    link.answer(&cmd.id, &answer);
+                uictl::tick(self, ctx, &link);
+                if !self.uictl.busy() {
+                    if let Some(cmd) = link.poll() {
+                        let name = cmd.body.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+                        if uictl::COMMANDS.contains(&name) {
+                            if let Some(answer) = uictl::start(self, ctx, &cmd) {
+                                link.answer(&cmd.id, &answer);
+                            }
+                        } else {
+                            let answer = commands::run(self, rs, &link, &cmd);
+                            link.answer(&cmd.id, &answer);
+                        }
+                    }
                 }
                 if let Some(body) = self.console.pending.take() {
                     self.console.count += 1;
@@ -774,6 +799,7 @@ impl eframe::App for App {
                 ui.painter().rect_filled(bar, 0.0, if br.hovered() || br.dragged() { th.accent } else { th.face });
             }
             let response = ui.interact(rect, ui.id().with("view"), egui::Sense::click_and_drag());
+            self.uictl.view_rect = Some(rect);
             let proj_tab = self.tab == Tab::Project;
             let sculpt_tab = self.tab == Tab::Sculpt;
             let rig_tab = self.tab == Tab::Rig;
@@ -821,7 +847,8 @@ impl eframe::App for App {
             if let Some(pos) = response.interact_pointer_pos().filter(|_| !shape_tab && !stand_click) {
                 if response.double_clicked() || response.clicked_by(egui::PointerButton::Primary) {
                     let q = pos - rect.min;
-                    if response.double_clicked() || !scenery::click(self, q.x, q.y, rect.width(), rect.height()) {
+                    let (shift, ctrl) = ctx.input(|i| (i.modifiers.shift, i.modifiers.command));
+                    if response.double_clicked() || !(coledit::click(self, q.x, q.y, rect.width(), rect.height(), shift, ctrl) || scenery::click(self, q.x, q.y, rect.width(), rect.height())) {
                         gui::click(self, q.x, q.y, rect.width(), rect.height(), response.double_clicked());
                     }
                 }
