@@ -23,6 +23,7 @@ mod bloom;
 mod build;
 mod camera;
 mod coledit;
+mod replace;
 mod uictl;
 mod colview;
 mod commands;
@@ -121,6 +122,7 @@ struct App {
     scen: scenery::ScenUi,
     coledit: coledit::ColEdit,
     uictl: uictl::UiCtl,
+    replace: replace::ReplaceUi,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -619,6 +621,7 @@ impl eframe::App for App {
             shape::refresh(self, rs);
             scenery::run_pending(self, rs);
             coledit::run_pending(self);
+            replace::tick(self);
             if let Some(mut link) = self.link.take() {
                 uictl::tick(self, ctx, &link);
                 if !self.uictl.busy() {
@@ -768,6 +771,7 @@ impl eframe::App for App {
         });
 
         self.dusk.show(ctx);
+        replace::find_window(self, ctx);
         help::window(self, ctx);
         self.themes.maker(ctx);
         self.console.window(ctx);

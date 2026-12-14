@@ -22,6 +22,7 @@ pub struct GuiState {
     pub place_filter: String,
     pub confirm_delete: bool,
     pub shot: Option<PathBuf>,
+    pub find_open: bool,
 }
 
 fn fmt_hour(h: f32) -> String {

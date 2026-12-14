@@ -19,6 +19,40 @@ pub struct Imported {
     pub report: String,
     pub bytes: Vec<u8>,
     pub vanilla: Option<Pick>,
+    pub replace: Option<crate::replace::Replace>,
+}
+
+/// Fine-tuning on top of a vanilla match: move, turn (degrees, X then Y then Z) and scale (per axis; a negative X
+/// mirrors), about the middle of the vanilla model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tune {
+    pub offset: [f32; 3],
+    pub turn: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+impl Default for Tune {
+    fn default() -> Self {
+        Tune { offset: [0.0; 3], turn: [0.0; 3], scale: [1.0; 3] }
+    }
+}
+
+impl Tune {
+    pub fn is_identity(&self) -> bool {
+        *self == Tune::default()
+    }
+    pub fn matrix(&self, pivot: [f32; 3]) -> import::Mat {
+        let r = |a: f32| a.to_radians();
+        let (x, y, z) = (r(self.turn[0]), r(self.turn[1]), r(self.turn[2]));
+        let q = |ax: [f32; 3], a: f32| [ax[0] * (a / 2.0).sin(), ax[1] * (a / 2.0).sin(), ax[2] * (a / 2.0).sin(), (a / 2.0).cos()];
+        let rx = import::trs([0.0; 3], q([1.0, 0.0, 0.0], x), [1.0; 3]);
+        let ry = import::trs([0.0; 3], q([0.0, 1.0, 0.0], y), [1.0; 3]);
+        let rz = import::trs([0.0; 3], q([0.0, 0.0, 1.0], z), [1.0; 3]);
+        let s = import::trs([0.0; 3], [0.0, 0.0, 0.0, 1.0], self.scale);
+        let to = import::trs([pivot[0] + self.offset[0], pivot[1] + self.offset[1], pivot[2] + self.offset[2]], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        let back = import::trs([-pivot[0], -pivot[1], -pivot[2]], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+        import::mul(&to, &import::mul(&rz, &import::mul(&ry, &import::mul(&rx, &import::mul(&s, &back)))))
+    }
 }
 
 pub struct Pick {
@@ -30,6 +64,7 @@ pub struct Pick {
     pub rank: usize,
     pub use_skeleton: bool,
     pub ghost: bool,
+    pub tune: Tune,
 }
 
 impl Pick {
@@ -38,7 +73,7 @@ impl Pick {
     }
 }
 
-fn vanilla_models(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub(crate) fn vanilla_models(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let data = cubify_formats::yaz0::decompress_if_needed(&raw).map_err(|e| e.to_string())?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -60,7 +95,7 @@ fn vanilla_models(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
-fn likely_model(models: &[(String, Vec<u8>)], import_name: &str) -> usize {
+pub(crate) fn likely_model(models: &[(String, Vec<u8>)], import_name: &str) -> usize {
     let stem = import_name.trim_end_matches(".bmd").to_ascii_lowercase();
     models
         .iter()
@@ -100,6 +135,18 @@ fn build(imp: &mut Imported) -> Result<(), String> {
     let mut extra = Vec::new();
     if let Some(p) = &imp.vanilla {
         place.align = p.matched.align;
+        if !p.tune.is_identity() {
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for q in &p.model.points {
+                for a in 0..3 {
+                    lo[a] = lo[a].min(q[a]);
+                    hi[a] = hi[a].max(q[a]);
+                }
+            }
+            let pivot = if lo[0] <= hi[0] { [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0] } else { [0.0; 3] };
+            place.align = import::mul(&p.tune.matrix(pivot), &place.align);
+            extra.push(format!("fine-tuned: moved {:?}, turned {:?}°, scaled {:?}", p.tune.offset, p.tune.turn, p.tune.scale));
+        }
         if p.matched.skeleton && p.use_skeleton {
             skeleton = Some(p.model.as_ref());
         }
@@ -132,7 +179,7 @@ pub fn open(app: &mut App, path: &Path, raw: &[u8]) -> Result<String, String> {
         k += 1;
     }
     let place = scene.default_place();
-    let mut imp = Imported { name: name.clone(), source: path.to_path_buf(), scene: Arc::new(scene), place, fit: LINK_HEIGHT, notes: Vec::new(), report: String::new(), bytes: Vec::new(), vanilla: None };
+    let mut imp = Imported { name: name.clone(), source: path.to_path_buf(), scene: Arc::new(scene), place, fit: LINK_HEIGHT, notes: Vec::new(), report: String::new(), bytes: Vec::new(), vanilla: None, replace: None };
     build(&mut imp)?;
     let tris: usize = imp.scene.meshes.iter().map(|m| m.tris.len()).sum();
     let msg = format!(
@@ -147,6 +194,10 @@ pub fn open(app: &mut App, path: &Path, raw: &[u8]) -> Result<String, String> {
     app.read_model(name, imp.bytes.clone());
     app.imports.push(imp);
     Ok(msg)
+}
+
+pub(crate) fn rebuild_pub(app: &mut App, i: usize) {
+    rebuild(app, i)
 }
 
 fn rebuild(app: &mut App, i: usize) {
@@ -164,7 +215,7 @@ fn rebuild(app: &mut App, i: usize) {
     }
 }
 
-fn match_to(app: &mut App, i: usize, path: PathBuf, models: Vec<(String, Vec<u8>)>, chosen: usize, rank: usize) {
+pub(crate) fn match_to(app: &mut App, i: usize, path: PathBuf, models: Vec<(String, Vec<u8>)>, chosen: usize, rank: usize) {
     let (mname, mbytes) = models[chosen].clone();
     let short = mname.rsplit('/').next().unwrap_or(&mname).to_string();
     let v = match vanilla::read_vanilla(&mbytes, &short) {
@@ -174,8 +225,9 @@ fn match_to(app: &mut App, i: usize, path: PathBuf, models: Vec<(String, Vec<u8>
     let imp = &app.imports[i];
     let matched = vanilla::match_vanilla_ranked(&imp.scene, imp.place, &v, rank);
     let (use_skeleton, ghost) = imp.vanilla.as_ref().map(|p| (p.use_skeleton, p.ghost)).unwrap_or((true, false));
+    let tune = imp.vanilla.as_ref().filter(|p| p.path == path && p.chosen == chosen).map(|p| p.tune).unwrap_or_default();
     remove_ghost(app, i);
-    app.imports[i].vanilla = Some(Pick { path, models, chosen, model: Arc::new(v), matched, rank, use_skeleton, ghost });
+    app.imports[i].vanilla = Some(Pick { path, models, chosen, model: Arc::new(v), matched, rank, use_skeleton, ghost, tune });
     if ghost {
         show_ghost(app, i);
     }
@@ -199,7 +251,7 @@ fn show_ghost(app: &mut App, i: usize) {
     }
 }
 
-fn current(app: &App, i: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn current(app: &App, i: usize) -> Result<Vec<u8>, String> {
     let imp = &app.imports[i];
     match app.shape.session.as_ref().filter(|s| s.model == imp.name).map(|s| s.bytes()).or_else(|| app.edited_models.get(&imp.name).cloned().map(Ok)) {
         Some(b) => crate::shape::ship(b?, Some(&imp.bytes)).map(|(b, _)| b),
@@ -315,10 +367,13 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 if theme::button(ui, &th, "Save .arc…", "Save it in a new archive (the model in bmdr/), ready for the game", false, true).clicked() {
                     act = Some((i, "arc"));
                 }
-                if theme::button(ui, &th, "Add to .dusk", "Put its archive in the .dusk you're building (overlay/res/Object/)", false, true).clicked() {
+                if theme::button(ui, &th, "Add to .dusk as a new archive", "Put it in the .dusk as a NEW archive (overlay/res/Object/). To replace a game model, use Replace in archive below", false, true).clicked() {
                     act = Some((i, "dusk"));
                 }
             });
+            if act.is_none() {
+                crate::replace::panel(app, ui, i);
+            }
         }
         let Some((i, what)) = act else { return };
         match what {
@@ -344,6 +399,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
             "unmatch" => {
                 remove_ghost(app, i);
                 app.imports[i].vanilla = None;
+                app.imports[i].replace = None;
                 rebuild(app, i);
             }
             "ghost" => {

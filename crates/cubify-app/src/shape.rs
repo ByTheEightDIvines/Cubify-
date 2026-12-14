@@ -923,6 +923,7 @@ pub fn redo(app: &mut App) {
 }
 
 pub fn panel(app: &mut App, ui: &mut egui::Ui) {
+    crate::replace::question_ui(app, ui);
     let th = app.themes.theme().clone();
     let b = |ui: &mut egui::Ui, text: &str, help: &str| theme::button(ui, &th, text, help, false, true).clicked();
     let bi = |ui: &mut egui::Ui, icon: Icon, text: &str, help: &str| theme::button_icon(ui, &th, Some(icon), text, help, false, true).clicked();

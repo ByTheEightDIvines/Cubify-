@@ -75,6 +75,7 @@ pub fn run(app: &mut App, rs: &RenderState, link: &Link, cmd: &Command) -> Value
         n if n.starts_with("build_") => crate::build::run(app, rs, n, b),
         n if crate::scenery::COMMANDS.contains(&n) => crate::scenery::run(app, rs, n, b),
         n if crate::coledit::COMMANDS.contains(&n) => crate::coledit::run(app, n, b),
+        n if crate::replace::COMMANDS.contains(&n) => crate::replace::run(app, n, b),
         n if crate::uictl::COMMANDS.contains(&n) => Err(format!("{n} works through the AI link only (it answers after the window has seen the input)")),
         "__bad_json" => Err(format!("the command file is not valid JSON: {}", b["error"].as_str().unwrap_or(""))),
         "" => Err("no \"cmd\" in the command".into()),

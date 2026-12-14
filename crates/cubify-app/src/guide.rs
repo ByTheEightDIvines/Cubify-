@@ -300,6 +300,41 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        chapter: "Bringing models in",
+        title: "Replace in archive",
+        icons: &[Icon::Move, Icon::RigPose],
+        tab: Some(Tab::View),
+        body: &[
+            Text("The whole way from your model to a working replacement for a game model, in the Imported models panel."),
+            Steps(&[
+                "Replace from which .arc? Pick the game archive from your dump (or use Find in dump…), then the model in it.",
+                "Your model is matched to the original: moved, turned and sized to sit where it does (Show vanilla to compare).",
+                "Fine-tune if it isn't quite right: Move, Turn and Scale (per axis; Mirror flips left/right) on top of the match. Reset to match goes back.",
+                "Skeleton + automatic weights gives it the archive's own skeleton, so the game's animations fit, and works out the weights. Weights on joints with the same names are kept.",
+                "Check it: the stress poses (bend, twist, spread) need no animations; Animations from which .arc? loads real ones (the same archive by default) and lists only those that fit the skeleton. Play them in the View tab.",
+                "Save archive copy… writes the archive with only your model swapped, or Send to .dusk adds it to your mod as a single-file replacement.",
+            ]),
+            Text("Pose check: if the mesh round a joint doesn't lie along its bone, Cubify warns you. That usually means your model is in another pose than the skeleton (arms down against a T-pose), which spoils the weights."),
+            Text("Moved something after weighting? Cubify asks: redo the automatic weights for what moved (weights you painted by hand are kept), or keep the weights."),
+            Tip("Nothing is final until you save, every step can be undone, and your game dump is never overwritten."),
+        ],
+    },
+    Page {
+        chapter: "Bringing models in",
+        title: "Find in dump",
+        icons: &[Icon::Help],
+        tab: None,
+        body: &[
+            Text("Set your game dump folder once (the folder with files/res, or res itself) and Cubify remembers it. Replace in archive, the .dusk builder and Find in dump all use it."),
+            Steps(&[
+                "Click Find in dump… (Imported models → Replace in archive).",
+                "Set… your dump folder if it isn't set.",
+                "Search by name (part of an archive or model name), or by my model's shape: models with the closest proportions, size and joint count to your last import.",
+                "Click a result to replace that model with your import.",
+            ]),
+        ],
+    },
+    Page {
         chapter: "Saving",
         title: "Saving for the game",
         icons: &[Icon::TabView],
@@ -348,7 +383,9 @@ pub const PAGES: &[Page] = &[
                 "Add files…: each file gets a kind and goes to the right place in the mod by itself.",
                 "Save .dusk… once nothing in red is left.",
             ]),
-            Tip("Imported models have an Add to .dusk button that drops their archive straight in."),
+            Text("Replacing what the game already has is done one file at a time: add the file and pick the game archive it goes in (next page). To change several files in one archive, add each of them."),
+            Text("Whole archives are for adding NEW archives to the game only (a new object, a new custom stage). They are not for standard replacements: Cubify checks your dump and won't take a whole archive with the same name as one the game has. Every file's place is checked against your dump before the mod is built."),
+            Tip("Imported models: Replace in archive → Send to .dusk adds a single-file replacement; Add to .dusk as a new archive is for brand-new objects."),
         ],
     },
     Page {

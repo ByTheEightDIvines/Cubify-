@@ -87,8 +87,15 @@ pub fn auto(app: &mut App, picked_only: bool) -> Result<String, String> {
 
 pub fn import_skeleton(app: &mut App, path: &std::path::Path) -> Result<String, String> {
     let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let src = cubify_formats::yaz0::decompress_if_needed(&raw).map_err(|e| e.to_string())?;
-    let sb = bmd::read(&src, &path.display().to_string()).map_err(|e| e.to_string())?;
+    let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    import_skeleton_bytes(app, &raw, &label)
+}
+
+/// The skeleton of another model (its .bmd / .bdl bytes) onto the edited one: weights on joints with the same
+/// names are kept, every other point gets automatic weights.
+pub fn import_skeleton_bytes(app: &mut App, raw: &[u8], label: &str) -> Result<String, String> {
+    let src = cubify_formats::yaz0::decompress_if_needed(raw).map_err(|e| e.to_string())?;
+    let sb = bmd::read(&src, label).map_err(|e| e.to_string())?;
     let s = app.shape.session.as_mut().ok_or("click a model first")?;
     let old_names: Vec<String> = s.bmd.joints.iter().map(|j| j.name.clone()).collect();
     let hybrid = skeleton::with_skeleton(&s.original, &s.bmd, &src, &sb).map_err(|e| e.to_string())?;
@@ -117,7 +124,7 @@ pub fn import_skeleton(app: &mut App, path: &std::path::Path) -> Result<String, 
     s.changed();
     app.rig.joint = 0;
     app.rig.pose.clear();
-    Ok(format!("Skeleton from {} ({} joints): kept weights on {} points, automatic weights on {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), sk.joints.len(), cur.len() - redo.len(), redo.len()))
+    Ok(format!("Skeleton from {label} ({} joints): kept weights on {} points, automatic weights on {}", sk.joints.len(), cur.len() - redo.len(), redo.len()))
 }
 
 fn pick_joint(app: &App, rect: egui::Rect, mouse: Pos2) -> Option<usize> {
@@ -237,6 +244,11 @@ pub fn view_input(app: &mut App, ctx: &egui::Context, rect: egui::Rect, resp: &e
         for i in 1..=n {
             let c = mesh::add(from, mesh::scale(mesh::sub(pos, from), i as f32 / n as f32));
             rig::paint_weight(&mut s.mesh, j, mode, v, c, r, st, hd, mirror);
+            for (pi, p) in s.mesh.points.iter().enumerate() {
+                if mesh::len(mesh::sub(*p, c)) <= r {
+                    app.replace.painted.insert(pi as u32);
+                }
+            }
         }
     }
     app.rig.last_hit = Some(pos);
@@ -324,6 +336,7 @@ pub fn overlay(app: &App, ui: &egui::Ui, rect: egui::Rect) {
 }
 
 pub fn panel(app: &mut App, ui: &mut egui::Ui) {
+    crate::replace::question_ui(app, ui);
     let th = app.themes.theme().clone();
     let b = |ui: &mut egui::Ui, text: &str, help: &str| theme::button(ui, &th, text, help, false, true).clicked();
     theme::title_bar(ui, &th, "Rig");

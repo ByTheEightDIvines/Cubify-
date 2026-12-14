@@ -225,6 +225,7 @@ pub fn problems(p: &Project) -> (Vec<String>, Vec<String>) {
     if p.kinds.is_empty() {
         w.push("Tick what kind of mod this is, so each file goes to the right place.".into());
     }
+    let mut dump_unset = false;
     let reserved = ["mod.json", ICON_PATH, BANNER_PATH];
     let mut seen = std::collections::HashSet::new();
     for f in &p.files {
@@ -256,6 +257,46 @@ pub fn problems(p: &Project) -> (Vec<String>, Vec<String>) {
                 e.push(format!("{} no longer exists.", path.display()));
             }
         }
+        // checked against the user's game dump
+        let low = f.dest.to_ascii_lowercase();
+        if low.starts_with("overlay/res/") {
+            let disc = &f.dest["overlay/".len()..];
+            if low.ends_with(".arc") || low.ends_with(".szs") {
+                match crate::replace::dump_has(disc) {
+                    Some(true) => e.push(format!("{}: the game already has {disc}. {}", f.file_name(), crate::replace::WHOLE_ARCHIVE_NOTE)),
+                    Some(false) => {
+                        let name = disc.rsplit('/').next().unwrap_or(disc);
+                        if let Some(other) = crate::replace::same_named_in_dump(name) {
+                            e.push(format!("{}: the game has an archive with this name at {other}. {}", f.file_name(), crate::replace::WHOLE_ARCHIVE_NOTE));
+                        }
+                    }
+                    None => dump_unset = true,
+                }
+            } else if f.kind.is_some_and(|k| k.inside_archives()) && !f.dest.contains(duskkind::PICK_ARCHIVE) {
+                let parts: Vec<&str> = disc.split('/').collect();
+                let mut found = None;
+                for k in 2..parts.len() {
+                    let cand = format!("{}.arc", parts[..k].join("/"));
+                    match crate::replace::dump_has(&cand) {
+                        Some(true) => {
+                            found = Some(true);
+                            break;
+                        }
+                        Some(false) => found = Some(false),
+                        None => {
+                            dump_unset = true;
+                            break;
+                        }
+                    }
+                }
+                if found == Some(false) {
+                    e.push(format!("{}: no game archive in your dump matches its path ({}). Pick the archive again with \"Inside archive…\".", f.file_name(), f.dest));
+                }
+            }
+        }
+    }
+    if dump_unset {
+        w.push("Set your game dump folder (Find in dump → Set…) so Cubify can check every file's place against the game.".into());
     }
     (e, w)
 }
@@ -529,6 +570,13 @@ impl DuskWindow {
                 if let Some(paths) = rfd::FileDialog::new().pick_files() {
                     for path in paths {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let low = name.to_ascii_lowercase();
+                        if low.ends_with(".arc") || low.ends_with(".szs") {
+                            if let Some(game) = crate::replace::same_named_in_dump(&name) {
+                                self.status = format!("{name} was not added: the game already has {game}. {}", crate::replace::WHOLE_ARCHIVE_NOTE);
+                                continue;
+                            }
+                        }
                         let mut e = Entry::new(default_dest(&path), Source::File(path));
                         match duskkind::pick(&name, &self.project.kinds) {
                             Some(k) => e.set_kind(k),
@@ -544,7 +592,8 @@ impl DuskWindow {
                 }
             }
         });
-        ui.weak("Each file's kind picks its place: whole archives replace the game's archive; a single model, animation or picture can replace just that file inside a game archive (\"Inside archive…\", pick the archive from your game dump).");
+        ui.weak("Each file's kind picks its place. To change something the game already has, add the single file (a model, an animation, a picture) and pick the game archive it goes in with \"Inside archive…\": only that file is swapped. To change several files in one archive, add each of them.");
+        ui.colored_label(egui::Color32::from_rgb(230, 180, 70), format!("⚠ {}", crate::replace::WHOLE_ARCHIVE_NOTE));
         let mut remove = None;
         let kinds = self.project.kinds.clone();
         let mut status = None;
@@ -571,7 +620,11 @@ impl DuskWindow {
                 let name = f.file_name();
                 if f.kind.is_some_and(|k| k.inside_archives()) && !name.to_ascii_lowercase().ends_with(".arc") {
                     if ui.small_button("Inside archive…").on_hover_text("Pick the game archive (from your game dump) this file replaces a file in; only that one file is replaced").clicked() {
-                        if let Some(arc_path) = rfd::FileDialog::new().add_filter("Game archive", &["arc", "szs"]).pick_file() {
+                        let mut dlg = rfd::FileDialog::new().add_filter("Game archive", &["arc", "szs"]);
+                        if let Some(d) = crate::replace::dump_folder().and_then(|d| crate::replace::res_dir(&d)) {
+                            dlg = dlg.set_directory(d);
+                        }
+                        if let Some(arc_path) = dlg.pick_file() {
                             status = Some(match inside_archive(f, &arc_path) {
                                 Ok(d) => format!("{name} → {d}"),
                                 Err(e) => e,
@@ -624,6 +677,28 @@ impl DuskWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run with CUBIFY_TEST_DUMP set to a dump holding files/res/Object/PsrBar.arc (skipped otherwise).
+    #[test]
+    fn whole_archives_the_game_has_are_refused() {
+        let Some(dump) = crate::replace::dump_folder() else { return };
+        let arc = dump.join("files/res/Object/PsrBar.arc");
+        if !arc.exists() {
+            return;
+        }
+        let mut p = Project { id: "a.b".into(), kinds: vec![Kind::Models], ..Default::default() };
+        p.files.push(Entry::new("overlay/res/Object/PsrBar.arc".into(), Source::File(arc.clone())));
+        let (e, _) = problems(&p);
+        assert!(e.iter().any(|x| x.contains("already has res/Object/PsrBar.arc") && x.contains("NEW archives")), "{e:?}");
+        p.files[0].dest = "overlay/res/Stage/PsrBar.arc".into();
+        assert!(problems(&p).0.iter().any(|x| x.contains("archive with this name")));
+        p.files[0].dest = "overlay/res/Object/BrandNew.arc".into();
+        assert!(problems(&p).0.is_empty(), "{:?}", problems(&p).0);
+        p.files[0] = Entry::new("overlay/res/Object/PsrBar/PsrBar/bmdr/psr_barkeep.bmd".into(), Source::Bytes(Default::default()));
+        assert!(problems(&p).0.is_empty(), "{:?}", problems(&p).0);
+        p.files[0] = Entry::new("overlay/res/Object/NotThere/x/bmdr/a.bmd".into(), Source::Bytes(Default::default()));
+        assert!(problems(&p).0.iter().any(|x| x.contains("no game archive")), "{:?}", problems(&p).0);
+    }
 
     #[test]
     fn mod_kinds_place_files() {
