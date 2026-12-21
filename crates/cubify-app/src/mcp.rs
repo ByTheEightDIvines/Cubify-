@@ -187,14 +187,21 @@ fn call_cubify(dir: &Path, id: &str, cmd: &Value) -> Result<(Value, Vec<PathBuf>
     std::fs::create_dir_all(&inbox).map_err(|e| e.to_string())?;
     let answer = outbox.join(format!("{id}.json"));
     let tmp = inbox.join(format!("{id}.tmp"));
-    std::fs::write(&tmp, serde_json::to_string(cmd).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, inbox.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
+    let body = serde_json::to_string(cmd).unwrap_or_default();
+    // (2026-12-20) the rename used to fail now and then with "used by another process" (os error 32): the call was
+    // then never sent, came back as an error and had to be sent again by hand. Now it waits and tries again.
+    crate::link::retry(|| std::fs::write(&tmp, &body)).map_err(|e| e.to_string())?;
+    if let Err(e) = crate::link::retry(|| std::fs::rename(&tmp, inbox.join(format!("{id}.json")))) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("couldn't send the request to Cubify (nothing was done, safe to send again): {e}"));
+    }
     let start = Instant::now();
     let mut launched = false;
     let limit = Duration::from_secs(cmd.get("timeout").and_then(|t| t.as_u64()).unwrap_or(120).clamp(5, 900));
     loop {
         if let Ok(text) = std::fs::read_to_string(&answer) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                let _ = std::fs::remove_file(&answer);
                 let images = v
                     .get("images")
                     .and_then(|i| i.as_array())
