@@ -2175,3 +2175,32 @@ mod build_tests {
         assert_eq!(m.tris.len(), before + 1);
     }
 }
+
+/// Moves the given faces into another part (shape): each face gets its own copies of its corners in that part, so
+/// the points, normals, colours and uvs stay exactly as they are and no face is added or removed.
+pub fn reassign_faces(m: &mut Mesh, faces: &[usize], shape: u32) -> usize {
+    let mut n = 0;
+    {
+        let cs = Arc::make_mut(&mut m.corners);
+        let ts = Arc::make_mut(&mut m.tris);
+        for &f in faces {
+            let Some(t) = ts.get_mut(f) else { continue };
+            if t.shape == shape {
+                continue;
+            }
+            for k in 0..3 {
+                let mut c = cs[t.c[k] as usize].clone();
+                c.shape = shape;
+                cs.push(c);
+                t.c[k] = (cs.len() - 1) as u32;
+            }
+            t.shape = shape;
+            n += 1;
+        }
+    }
+    if n > 0 {
+        m.shape_count = m.shape_count.max(shape as usize + 1);
+        m.compact();
+    }
+    n
+}

@@ -950,6 +950,15 @@ fn shape_cmd(app: &mut App, b: &Value) -> Res {
             s.changed();
             app.shape.msg = format!("Fill: {n} faces made in shape {sh} ({})", if followed { "along the hole's own edge" } else { "the points don't make one open edge of that shape: sorted round their middle" });
         }
+        (Some("Assign material"), _) => {
+            let mat = b.get("material").and_then(|v| v.as_str()).ok_or("Assign material needs material (its name in the model; material_import brings one in)")?;
+            let from: Option<Vec<String>> = b.get("from").map(|v| match v {
+                Value::String(s) => vec![s.clone()],
+                Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+                _ => Vec::new(),
+            });
+            app.shape.msg = format!("Assign material: {}", crate::shape::assign_material(app, mat, from.as_deref())?);
+        }
         (Some(t), _) => crate::shape::run_tool(app, t),
         _ => {}
     }

@@ -65,6 +65,7 @@ pub struct ShapeState {
     confirm_delete: bool,
     pub msg: String,
     pub uv_tab: bool,
+    pub assign_mat: String,
 }
 
 impl Default for ShapeState {
@@ -86,6 +87,7 @@ impl Default for ShapeState {
             confirm_delete: false,
             msg: String::new(),
             uv_tab: false,
+            assign_mat: String::new(),
         }
     }
 }
@@ -1158,6 +1160,23 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
             ui.label("Smooth").on_hover_text("How strongly Smooth relaxes (0-1)");
             ui.add(egui::DragValue::new(&mut app.shape.smooth).speed(0.01).range(0.0..=1.0)).on_hover_text("How strongly Smooth relaxes (0-1)");
         });
+        let mats: Vec<String> = app.shape.session.as_ref().map(|s| s.bmd.materials.iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Material").on_hover_text("Assign material: move the selected faces into this material's part (points, normals, colours and uvs stay; nothing is added). Bring a material in first with Scenery → Material import");
+            let shown = if app.shape.assign_mat.is_empty() { "pick one…".to_string() } else { app.shape.assign_mat.clone() };
+            egui::ComboBox::from_id_salt("assign_mat").selected_text(shown).show_ui(ui, |ui| {
+                for n in &mats {
+                    ui.selectable_value(&mut app.shape.assign_mat, n.clone(), n);
+                }
+            });
+            if b(ui, "Assign to selected faces", "Move the selected faces into the material picked on the left, like Blender's Assign. Then lay the texture with the UV tab (Project from view, Match neighbours…)") {
+                let m = app.shape.assign_mat.clone();
+                app.shape.msg = match if m.is_empty() { Err("pick a material first".to_string()) } else { assign_material(app, &m, None) } {
+                    Ok(r) => format!("Assign material: {r}"),
+                    Err(e) => format!("Assign material: {e}"),
+                };
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             if bi(ui, Icon::Delete, "Delete…", "Delete the selected points or faces (X / Delete)") {
                 app.shape.confirm_delete = true;
@@ -1201,4 +1220,64 @@ fn save_file(app: &mut App) {
         }
         Err(e) => app.shape.msg = format!("Can't write the model: {e}"),
     }
+}
+
+fn plain_part(t: &bmdedit::EditShape) -> bool {
+    t.matrix_type == 0 && t.has_normal && t.has_c0 && !t.has_c1 && t.has_uv[0] && t.has_uv[1..].iter().all(|x| !x)
+}
+
+/// Assign material, like Blender's: the selected faces (only those now in the parts named in `from`, when given)
+/// move into the part that draws with `material`. Their points, normals, vertex colours and uvs stay as they are;
+/// nothing is added or removed. A material with no plain part yet gets one (added to the model's draw list).
+pub fn assign_material(app: &mut App, material: &str, from: Option<&[String]>) -> Result<String, String> {
+    let s = app.shape.session.as_mut().ok_or("edit a model first")?;
+    let mi = s.bmd.materials.iter().position(|m| m.name == material).ok_or_else(|| {
+        format!("the model has no material {material}: bring it in first with material_import (View tab → Scenery)")
+    })?;
+    let mat_of = |si: u32| s.bmd.shape_material.get(&(si as usize)).and_then(|&m| s.bmd.materials.get(m)).map(|m| m.name.clone()).unwrap_or_default();
+    let faces: Vec<usize> = s
+        .mesh
+        .selected_faces()
+        .into_iter()
+        .filter(|&f| from.map_or(true, |list| list.iter().any(|n| *n == mat_of(s.mesh.tris[f].shape))))
+        .filter(|&f| s.bmd.shape_material.get(&(s.mesh.tris[f].shape as usize)) != Some(&mi))
+        .collect();
+    if faces.is_empty() {
+        return Err("no selected faces to move (select faces first; with from, only faces of those materials count)".into());
+    }
+    let target = (0..s.template.shapes.len()).find(|&si| s.bmd.shape_material.get(&si) == Some(&mi) && plain_part(&s.template.shapes[si]));
+    let before = s.mesh.clone();
+    let si = match target {
+        Some(si) => si as u32,
+        None => {
+            // add one plain part for the material: write the model with it, then carry on editing the new file
+            let new_si = s.template.shapes.len() as u32;
+            let mut m = s.mesh.clone();
+            tools::reassign_faces(&mut m, &faces, new_si);
+            let mut tmpl = s.template.clone();
+            tmpl.shapes.push(bmdedit::EditShape { matrix_type: 0, has_normal: true, has_c0: true, has_c1: false, has_uv: [true, false, false, false, false, false, false, false], verts: Vec::new(), tris: Vec::new() });
+            let edit = m.to_edit(&tmpl);
+            let out = bmdedit::write_adding(&s.original, &s.bmd, &edit, &[mi as u16]).map_err(|e| e.to_string())?;
+            let b = bmd::read(&out, &s.model).map_err(|e| e.to_string())?;
+            let template = bmdedit::EditModel::from_bmd(&b).map_err(|e| e.to_string())?;
+            let pts: Vec<V3> = faces.iter().flat_map(|&f| s.mesh.tri_points(&s.mesh.tris[f]).map(|p| s.mesh.points[p as usize])).collect();
+            let mut mesh2 = Mesh::from_edit(&template);
+            let key = |p: V3| p.map(|x| (x as f64 * 1e3).round() as i64);
+            let want: std::collections::HashSet<[i64; 3]> = pts.into_iter().map(key).collect();
+            let sel: Vec<u32> = (0..mesh2.points.len() as u32).filter(|&i| want.contains(&key(mesh2.points[i as usize]))).collect();
+            mesh2.set_selection(&sel, false);
+            mesh2.mode = s.mesh.mode;
+            s.original = out;
+            s.bmd = b;
+            s.template = template;
+            s.mesh = mesh2;
+            s.history.push("Assign material", &before);
+            s.changed();
+            return Ok(format!("{} faces moved to {material} (a new part for it was added to the model)", faces.len()));
+        }
+    };
+    let n = tools::reassign_faces(&mut s.mesh, &faces, si);
+    s.history.push("Assign material", &before);
+    s.changed();
+    Ok(format!("{n} faces moved to {material}"))
 }
