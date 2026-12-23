@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cubify web viewer</title>
+<link rel="icon" href="logo.png">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1b2330; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+  #cover { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 16px; box-sizing: border-box; background: #1b2330; color: #e6ecf5; font: 16px/1.45 system-ui, sans-serif; text-align: center; }
+  #cover[hidden], #go[hidden] { display: none; }
+  #cover img { width: min(160px, 34vmin); image-rendering: pixelated; }
+  #go { font: inherit; font-weight: 600; padding: 12px 26px; min-height: 44px; border: 0; border-radius: 8px; background: #7fc8ff; color: #0b2236; cursor: pointer; }
+  #go:hover { background: #a5d8ff; } #go:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #note { margin: 0; max-width: 34em; } .bad #note { color: #ffd0b0; }
+</style>
+</head>
+<body>
+<canvas id="cubify" tabindex="0" aria-label="Cubify 3D viewer"></canvas>
+<div id="cover">
+  <img src="logo.png" alt="Cubify">
+  <button id="go" type="button">Try the viewer</button>
+  <p id="note" role="status">Look around a model right here. Nothing to install.</p>
+</div>
+<script type="module" src="viewer.js"></script>
+</body>
+</html>
