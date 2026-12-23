@@ -1,5 +1,29 @@
 [
  {
+  "name": "River canyon",
+  "files": [
+   "C_CANYON/STG_00.arc",
+   "C_CANYON/R00_00.arc",
+   "C_CANYON/view.json"
+  ]
+ },
+ {
+  "name": "Open field, day to night",
+  "files": [
+   "C_FIELD/STG_00.arc",
+   "C_FIELD/R00_00.arc",
+   "C_FIELD/view.json"
+  ]
+ },
+ {
+  "name": "Village at night",
+  "files": [
+   "C_VILLAGE/STG_00.arc",
+   "C_VILLAGE/R00_00.arc",
+   "C_VILLAGE/view.json"
+  ]
+ },
+ {
   "name": "Cottage",
   "files": [
    "cottage.glb"

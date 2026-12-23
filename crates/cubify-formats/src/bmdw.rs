@@ -44,6 +44,21 @@ pub struct BuildModel {
     pub textures: Vec<BuildTexture>,
 }
 
+/// What a hand-made scene can ask of a material beyond the plain one (see `write_with`).
+#[derive(Debug, Clone, Default)]
+pub struct Finish {
+    /// The texture goes through its own matrix, so a .btk can scroll it.
+    pub scroll: bool,
+    /// Added on top whatever the light (TEV register 0, which a .brk can animate): windows, lamps.
+    pub glow: [i16; 3],
+    /// Brightness step of the last sum: 0 = x1, 1 = x2 (None = the plain material's own).
+    pub scale: Option<u8>,
+    /// Blended by adding, for light and spray (with AlphaMode::Blend).
+    pub add: bool,
+    /// Smaller copies of the texture for far away.
+    pub mips: bool,
+}
+
 #[derive(Default)]
 struct W {
     b: Vec<u8>,
@@ -165,6 +180,13 @@ fn white_texture() -> BuildTexture {
 }
 
 pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
+    write_with(model, &[])
+}
+
+/// `write`, with a finish for each material (missing ones are plain).
+pub fn write_with(model: &BuildModel, finish: &[Finish]) -> Result<Vec<u8>, FormatError> {
+    let plain = Finish::default();
+    let fin = |mi: usize| finish.get(mi).unwrap_or(&plain);
     if model.meshes.is_empty() {
         return err("nothing to write: the model has no meshes");
     }
@@ -435,14 +457,23 @@ pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
     let mut zmode_t: Vec<[u8; 4]> = Vec::new();
     let mut zcomp_t: Vec<u8> = Vec::new();
     let mut texno_t: Vec<u16> = Vec::new();
+    let mut stage_t: Vec<[u8; 20]> = vec![STAGE];
+    let mut reg_t: Vec<[i16; 4]> = vec![[0, 0, 0, 255], [255, 255, 255, 255], [0, 0, 0, 0]];
     let mut entries: Vec<[u8; 0x14C]> = Vec::new();
     for (mi, m) in model.materials.iter().enumerate() {
         let mut e = [0xFFu8; 0x14C];
         let (flag, ac, blend, zmode, zcomp) = match m.alpha {
             AlphaMode::Opaque => (1u8, [7, 0, 1, 7, 0, 0xFF, 0xFF, 0xFF], [0, 1, 0, 3], [1, 3, 1, 0xFF], 1u8),
             AlphaMode::Cutout => (1u8, [6, 128, 0, 3, 255, 0xFF, 0xFF, 0xFF], [0, 1, 0, 3], [1, 3, 1, 0xFF], 0u8),
-            AlphaMode::Blend => (4u8, [7, 0, 1, 7, 0, 0xFF, 0xFF, 0xFF], [1, 4, 5, 3], [1, 3, 0, 0xFF], 1u8),
+            AlphaMode::Blend => (4u8, [7, 0, 1, 7, 0, 0xFF, 0xFF, 0xFF], [1, 4, if fin(mi).add { 1 } else { 5 }, 3], [1, 3, 0, 0xFF], 1u8),
         };
+        let mut stage = STAGE;
+        if let Some(k) = fin(mi).scale {
+            stage[7] = k;
+        }
+        let stage = intern(&mut stage_t, stage);
+        let g = fin(mi).glow;
+        let glow = if g == [0; 3] { 0 } else { intern(&mut reg_t, [g[0], g[1], g[2], 255]) };
         e[0] = flag;
         e[1] = intern(&mut cull_t, m.cull.min(3) as u32) as u8;
         e[2] = 0;
@@ -459,7 +490,10 @@ pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
         }
         h(&mut e, 0x14, 0);
         h(&mut e, 0x16, 1);
-        h(&mut e, 0x28, 0);
+        h(&mut e, 0x28, u16::from(fin(mi).scroll));
+        if fin(mi).scroll {
+            h(&mut e, 0x48, 0);
+        }
         h(&mut e, 0x84, intern(&mut texno_t, mat_tex[mi] as u16));
         for (k, v) in [0u16, 1, 1, 1].into_iter().enumerate() {
             h(&mut e, 0x94 + 2 * k, v);
@@ -469,10 +503,10 @@ pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
             e[0xAC + k] = if k == 0 { 0x1F } else { 0x1C };
         }
         h(&mut e, 0xBC, 0);
-        for (k, v) in [0u16, 1, 1, 2].into_iter().enumerate() {
+        for (k, v) in [glow, 1, 1, 2].into_iter().enumerate() {
             h(&mut e, 0xDC + 2 * k, v);
         }
-        h(&mut e, 0xE4, 0);
+        h(&mut e, 0xE4, stage);
         h(&mut e, 0x104, 0);
         for k in 0..4 {
             h(&mut e, 0x124 + 2 * k, 0);
@@ -510,11 +544,28 @@ pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
             w.bytes(&[0, 0, 0, 0]);
         });
         table(w, 10, &|w| w.u8(1));
-        table(w, 11, &|w| w.bytes(&[1, 4, 0x3C, 0xFF]));
+        let scrolls = finish.iter().any(|f| f.scroll);
+        table(w, 11, &|w| {
+            w.bytes(&[1, 4, 0x3C, 0xFF]);
+            if scrolls {
+                w.bytes(&[1, 4, 0x1E, 0xFF]);
+            }
+        });
+        if scrolls {
+            // one plain texture matrix: no turn, no stretch, about the middle of the picture
+            table(w, 13, &|w| {
+                w.bytes(&[1, 0, 0xFF, 0xFF]);
+                [0.5f32, 0.5, 0.5, 1.0, 1.0].iter().for_each(|&x| w.f32(x));
+                w.i16(0);
+                w.u16(0xFFFF);
+                [0.0f32, 0.0].iter().for_each(|&x| w.f32(x));
+                (0..16).for_each(|k| w.f32(if k % 5 == 0 { 1.0 } else { 0.0 }));
+            });
+        }
         table(w, 15, &|w| texno_t.iter().for_each(|&t| w.u16(t)));
         table(w, 16, &|w| w.bytes(&[0, 0, 4, 0xFF]));
         table(w, 17, &|w| {
-            for c in [[0i16, 0, 0, 255], [255, 255, 255, 255], [0, 0, 0, 0]] {
+            for c in &reg_t {
                 c.iter().for_each(|&x| w.i16(x));
             }
         });
@@ -523,7 +574,7 @@ pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
             w.bytes(&[0xFF; 4]);
         });
         table(w, 19, &|w| w.u8(1));
-        table(w, 20, &|w| w.bytes(&STAGE));
+        table(w, 20, &|w| stage_t.iter().for_each(|s| w.bytes(s)));
         table(w, 21, &|w| w.bytes(&[0, 0, 0xFF, 0xFF]));
         table(w, 22, &|w| w.bytes(&[0, 1, 2, 3]));
         table(w, 23, &|w| w.bytes(&FOG));
@@ -557,6 +608,16 @@ pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
             let binary = t.rgba.chunks(4).all(|p| p[3] == 0 || p[3] == 255);
             let (fmt, bytes) = if binary { (14u8, encode_cmpr(t)) } else { (6u8, encode_rgba8(t)) };
             w.bytes(&bytes);
+            // smaller copies, each half the last, down to one tile
+            let mut levels = 1u8;
+            if (0..model.materials.len()).any(|m| mat_tex[m] == i && fin(m).mips) {
+                let mut small = t.clone();
+                while small.width > 8 && small.height > 8 {
+                    small = halve(&small);
+                    w.bytes(&if fmt == 14 { encode_cmpr(&small) } else { encode_rgba8(&small) });
+                    levels += 1;
+                }
+            }
             let h = hdr0 + 32 * i;
             let mut hd = W::default();
             hd.u8(fmt);
@@ -566,15 +627,15 @@ pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
             hd.u8(t.wrap);
             hd.u8(t.wrap);
             hd.bytes(&[0, 0, 0, 0, 0, 0, 0, 0]);
+            hd.u8(u8::from(levels > 1));
             hd.u8(0);
             hd.u8(0);
             hd.u8(0);
-            hd.u8(0);
+            hd.u8(if levels > 1 { 5 } else { 1 });
             hd.u8(1);
-            hd.u8(1);
             hd.u8(0);
-            hd.u8(0);
-            hd.u8(1);
+            hd.u8((levels - 1) * 8);
+            hd.u8(levels);
             hd.u8(0);
             hd.u16(0);
             hd.u32((data - h) as u32);
@@ -600,6 +661,25 @@ pub fn write(model: &BuildModel) -> Result<Vec<u8>, FormatError> {
     f.put_u32(8, n);
     let _ = W::put_u16;
     Ok(f.b)
+}
+
+/// Half the size, each point the middle of four (see-through points don't bleed their colour in).
+fn halve(t: &BuildTexture) -> BuildTexture {
+    let (w, h) = ((t.width / 2).max(1), (t.height / 2).max(1));
+    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+    for y in 0..h as u32 {
+        for x in 0..w as u32 {
+            let p = [px(t, 2 * x, 2 * y), px(t, 2 * x + 1, 2 * y), px(t, 2 * x, 2 * y + 1), px(t, 2 * x + 1, 2 * y + 1)];
+            let a: u32 = p.iter().map(|c| c[3] as u32).sum();
+            for k in 0..3 {
+                let s: u32 = p.iter().map(|c| c[k] as u32 * if a == 0 { 1 } else { c[3] as u32 }).sum();
+                rgba.push((s / if a == 0 { 4 } else { a }) as u8);
+            }
+            // a cut-out edge stays all or nothing, or far leaves would thin out to nothing
+            rgba.push(if p.iter().all(|c| c[3] == 0 || c[3] == 255) { if a >= 510 { 255 } else { 0 } } else { (a / 4) as u8 });
+        }
+    }
+    BuildTexture { name: t.name.clone(), width: w, height: h, rgba, wrap: t.wrap }
 }
 
 fn px(t: &BuildTexture, x: u32, y: u32) -> [u8; 4] {

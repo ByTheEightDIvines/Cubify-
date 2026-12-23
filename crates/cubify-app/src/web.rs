@@ -41,6 +41,8 @@ struct Page {
     ctx: Option<egui::Context>,
     /// The files that came in with the one being opened: an .obj finds its .mtl and pictures here.
     beside: HashMap<String, Vec<u8>>,
+    /// Hours that pass in a second while the animations play (0 = time stands still).
+    day: f32,
 }
 
 thread_local! {
@@ -126,6 +128,8 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
             app.imports.clear();
             app.log.clear();
         }
+        // an example scene says where to stand and at what hour
+        let view = b.files.iter().position(|(n, _)| n.ends_with("view.json")).map(|k| b.files.remove(k).1).and_then(|d| serde_json::from_slice::<serde_json::Value>(&d).ok());
         b.files.retain(|(n, _)| !n.is_empty());
         // the stage first, then its rooms, then the rest by name
         b.files.sort_by_key(|(n, _)| (!n.to_ascii_lowercase().contains("stg"), n.clone()));
@@ -143,6 +147,19 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
         if first {
             app.frame_next = true;
         }
+        if b.fresh {
+            app.create.hide_grid = view.is_some();
+        }
+        let num = |k: &str| view.as_ref().and_then(|v| v.get(k)?.as_f64()).map(|x| x as f32);
+        let spot = |k: &str| view.as_ref().and_then(|v| v.get(k)?.as_array().map(|a| std::array::from_fn::<f32, 3, _>(|i| a.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32)));
+        PAGE.with_borrow_mut(|p| p.day = num("hours_per_second").unwrap_or(0.0));
+        if let Some(h) = num("hour") {
+            app.env.hour = h;
+        }
+        if let (Some(eye), Some(at)) = (spot("eye"), spot("look_at")) {
+            app.camera.look(eye, at);
+            app.frame_next = false;
+        }
         // what a visitor needs to know; the converter's own notes stay in the log
         if let Some(n) = (!app.pending.is_empty()).then(|| app.pending.iter().map(|p| p.0.rsplit(['/', ':']).next().unwrap_or(&p.0).to_string()).collect::<Vec<_>>()) {
             app.status = format!("{}. Drag to look around, wheel to zoom.", if n.len() == 1 { n[0].clone() } else { format!("{} models", n.len()) });
@@ -150,6 +167,19 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
             app.status = l.clone();
         }
         ctx.request_repaint();
+    }
+}
+
+/// The day goes by (and rain, wind and sky with it).
+pub fn time_passes(app: &mut App, dt: f32) {
+    app.env.hour = (app.env.hour + PAGE.with_borrow(|p| p.day) * dt).rem_euclid(24.0);
+    app.wsim.due += dt * 30.0;
+}
+
+pub fn time_switch(ui: &mut egui::Ui) {
+    let mut on = PAGE.with_borrow(|p| p.day > 0.0);
+    if ui.checkbox(&mut on, "Time passes").on_hover_text("Let the day go by while the animations play: morning, noon, sunset, night").changed() {
+        PAGE.with_borrow_mut(|p| p.day = if on { 0.25 } else { 0.0 });
     }
 }
 

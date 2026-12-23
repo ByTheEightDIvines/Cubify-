@@ -23,6 +23,9 @@ pub struct Now {
 
 #[derive(Clone, Debug)]
 pub struct Wsim {
+    /// The web viewer: which stage and weather this is of, and how many game frames are owed.
+    pub place: String,
+    pub due: f32,
     pub key: String,
     pub frame: usize,
     pub sun: SunSim,
@@ -36,7 +39,7 @@ impl Default for Wsim {
     fn default() -> Self {
         let mut weather = crate::weather::Weather::default();
         weather.rain = Default::default();
-        Self { key: String::new(), frame: 0, sun: SunSim::default(), now: Now { act: 1.0, bg: 1.0, fog: 1.0, vr: 1.0 }, rot1: 0, rot2: 0, weather }
+        Self { key: String::new(), place: String::new(), due: 0.0, frame: 0, sun: SunSim::default(), now: Now { act: 1.0, bg: 1.0, fog: 1.0, vr: 1.0 }, rot1: 0, rot2: 0, weather }
     }
 }
 

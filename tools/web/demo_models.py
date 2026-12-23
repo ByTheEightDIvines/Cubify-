@@ -237,4 +237,6 @@ def cottage():
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True); chest(); lantern(); cottage()
-    json.dump([{"name": "Cottage", "files": ["cottage.glb"]}, {"name": "Treasure chest", "files": ["treasure_chest.glb"]}, {"name": "Lantern", "files": ["lantern.glb"]}], open(os.path.join(OUT, "models.json"), "w"), indent=1)
+    S = lambda name, d: {"name": name, "files": [f"{d}/{f}" for f in ("STG_00.arc", "R00_00.arc", "view.json")]}
+    json.dump([S("River canyon", "C_CANYON"), S("Open field, day to night", "C_FIELD"), S("Village at night", "C_VILLAGE"), {"name": "Cottage", "files": ["cottage.glb"]},
+               {"name": "Treasure chest", "files": ["treasure_chest.glb"]}, {"name": "Lantern", "files": ["lantern.glb"]}], open(os.path.join(OUT, "models.json"), "w"), indent=1)

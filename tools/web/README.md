@@ -28,8 +28,9 @@ Settings go in the address, e.g. `index.html?model=Lantern&start=1`:
 
 ## The example models
 
-`models/models.json` lists them; put a `.glb`, `.bmd` or `.arc` of your own next to it and add a line. The three that come
-with it are made by `demo_models.py` from nothing. Don't put a game's own files on a public site.
+`models/models.json` lists them (the first opens at the start); put a `.glb`, `.bmd` or `.arc` of your own next to it and add a line. The ones that come
+with it are made from nothing by `demo_models.py` (single models) and `demo_scenes.py` (whole stages, with a `view.json`
+that says where to stand, the hour and how fast time passes). Don't put a game's own files on a public site.
 
 What a visitor opens stays in their browser: nothing is uploaded.
 

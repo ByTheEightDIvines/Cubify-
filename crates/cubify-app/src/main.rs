@@ -291,8 +291,18 @@ fn frame_env(env: &env::Env, cols: &[weather::Collision], wsim: &mut sky::Wsim, 
         r(eye), r(at), env.stage_name, env.room, env.layer, env.hour, env.pat, env.twilight,
         view.map_or(0, |v| v.models.len()), size[0], size[1], camera.fovy, env.weather, env.lens, cols.len()
     );
-    if key != wsim.key {
-        *wsim = sky::Wsim { key, ..Default::default() };
+    // The web viewer lets the weather and sky run on while time passes and the camera moves; the program works each
+    // still picture out afresh, so the same view always gives the same picture.
+    let place = format!("{}{}{}{}{}{:?}{}", env.stage_name, env.room, env.layer, env.pat, env.twilight, env.weather, view.map_or(0, |v| v.models.len()));
+    let runs_on = WEB && !wsim.key.is_empty() && wsim.place == place;
+    let steps = if runs_on { (wsim.due as usize).min(4) } else if key != wsim.key { sky::WARM } else { 0 };
+    if steps > 0 {
+        if runs_on {
+            wsim.key = key;
+            wsim.due = 0.0;
+        } else {
+            *wsim = sky::Wsim { key, place, ..Default::default() };
+        }
         let vp = camera.view_proj(w / h);
         let f = |v: [f32; 3]| [v[0] as f64, v[1] as f64, v[2] as f64];
         let roofs = weather::roofs(cols, &env.weather, &env.stage_name, env.room, f(eye), f(at));
@@ -312,7 +322,7 @@ fn frame_env(env: &env::Env, cols: &[weather::Collision], wsim: &mut sky::Wsim, 
                 view.is_none_or(|v| v.pick(o, d).is_none())
             })
         };
-        for _ in 0..sky::WARM {
+        for _ in 0..steps {
             wsim.step(&world, Some(&raw), &mut occ);
         }
     }
@@ -722,6 +732,8 @@ impl eframe::App for App {
                 let v = self.player.kumo[i] + step * mul;
                 self.player.kumo[i] = v - v.floor();
             }
+            #[cfg(target_arch = "wasm32")]
+            web::time_passes(self, dt);
             ctx.request_repaint();
         }
         if let Some(rs) = frame.wgpu_render_state() {

@@ -311,6 +311,8 @@ fn env_ui(app: &mut App, ui: &mut egui::Ui) {
             ui.add(egui::Slider::new(&mut e.hour, 0.0..=24.0).step_by(0.25).show_value(false)).on_hover_text("The time of day: drag for morning, noon, sunset, night");
             ui.strong(fmt_hour(e.hour));
         });
+        #[cfg(target_arch = "wasm32")]
+        crate::web::time_switch(ui);
         ui.horizontal(|ui| {
             ui.label("Weather");
             let names = ["clear", "cloudy", "rain", "", "", "", "", ""];
