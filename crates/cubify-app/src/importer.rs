@@ -197,7 +197,7 @@ fn build(imp: &mut Imported) -> Result<(), String> {
 pub fn open(app: &mut App, path: &Path, raw: &[u8]) -> Result<String, String> {
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let load = |n: &str| std::fs::read(dir.join(n)).ok();
+    let load = |n: &str| crate::read_beside(&dir.join(n));
     let scene = import::read(&file, raw, &load, &decode).map_err(|e| e.to_string())?;
     let stem: String = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into());
     let stem: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();

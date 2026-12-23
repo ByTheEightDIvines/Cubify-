@@ -110,6 +110,7 @@ impl Themes {
                         pick = Some(i);
                     }
                 }
+                if !crate::WEB {
                 ui.separator();
                 if ui.selectable_label(false, "Make a theme…").on_hover_text("Open the theme maker: pick every colour, the font and the bevels, then save it").clicked() {
                     self.draft = self.list[self.current].clone();
@@ -125,6 +126,7 @@ impl Themes {
                     let dir = theme::folder();
                     let _ = std::fs::create_dir_all(&dir);
                     open_folder(&dir);
+                }
                 }
                 if let Some(i) = pick {
                     self.current = i;
@@ -265,18 +267,20 @@ impl Themes {
         egui::TopBottomPanel::bottom("status").frame(egui::Frame::default().fill(t.status).inner_margin(egui::Margin::symmetric(6, 3))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
-                let (rect, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 190.0).max(100.0), h), egui::Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - if ctx.screen_rect().width() > 640.0 { 190.0 } else { 0.0 }).max(100.0), h), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 0.0, t.status);
                 theme::bevel(ui.painter(), rect, &t, false);
                 let msg = if status.is_empty() { "Ready." } else { status };
-                ui.painter().text(rect.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, msg, egui::TextStyle::Body.resolve(ui.style()), t.text);
+                ui.painter_at(rect).text(rect.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, msg, egui::TextStyle::Body.resolve(ui.style()), t.text);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some((_, tex)) = &self.mascot {
                         let s = tex.size_vec2();
                         let k = (h + 6.0) / s.y.max(1.0);
                         ui.image((tex.id(), s * k));
                     }
+                    if ui.ctx().screen_rect().width() > 640.0 {
                     ui.colored_label(t.text_dim, format!("CUBIFY  Ver {}", env!("CARGO_PKG_VERSION")));
+                    }
                 });
             });
         });
@@ -301,7 +305,7 @@ impl Themes {
         }
         let y = top.y + size + 18.0;
         p.text(egui::pos2(rect.center().x, y), egui::Align2::CENTER_TOP, format!("Ver {}", env!("CARGO_PKG_VERSION")), font.clone(), lerp_text(t.view));
-        p.text(egui::pos2(rect.center().x, y + font.size * 1.8), egui::Align2::CENTER_TOP, "Drag in an .arc, .bmd, .bdl or a stage folder, or use Open…", font, Color32::WHITE);
+        p.text(egui::pos2(rect.center().x, y + font.size * 1.8), egui::Align2::CENTER_TOP, if crate::WEB { "Pick an example model, or drop in your own (.arc .bmd .glb .obj …)" } else { "Drag in an .arc, .bmd, .bdl or a stage folder, or use Open…" }, font, Color32::WHITE);
     }
 
     pub fn paint_pattern(&self, ui: &egui::Ui) {

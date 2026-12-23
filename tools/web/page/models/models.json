@@ -1,0 +1,20 @@
+[
+ {
+  "name": "Cottage",
+  "files": [
+   "cottage.glb"
+  ]
+ },
+ {
+  "name": "Treasure chest",
+  "files": [
+   "treasure_chest.glb"
+  ]
+ },
+ {
+  "name": "Lantern",
+  "files": [
+   "lantern.glb"
+  ]
+ }
+]

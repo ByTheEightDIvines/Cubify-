@@ -15,7 +15,7 @@ fn marker() -> PathBuf {
 pub fn install() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let secs = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let bt = std::backtrace::Backtrace::force_capture();
         let text = format!(
             "---- Cubify {} crashed (unix time {secs}) ----\n{info}\nthread: {}\n{bt}\n\n",

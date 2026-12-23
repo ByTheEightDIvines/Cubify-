@@ -1,3 +1,6 @@
+#[cfg(target_arch = "wasm32")]
+extern crate rfd_web as rfd;
+
 mod console;
 mod gpt;
 mod mcp;
@@ -47,6 +50,8 @@ mod place;
 mod sky;
 mod viewport;
 mod weather;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -57,6 +62,22 @@ use eframe::egui;
 use camera::Camera;
 use viewport::Viewport;
 
+/// The web viewer (web.rs): looking only, no editing and nothing that needs a disk.
+pub const WEB: bool = cfg!(target_arch = "wasm32");
+
+/// A page starts the web viewer itself: web::start.
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+/// Reads a file that lies next to an opened model (a .mtl, a picture).
+pub fn read_beside(path: &Path) -> Option<Vec<u8>> {
+    #[cfg(target_arch = "wasm32")]
+    return web::read_beside(path);
+    #[cfg(not(target_arch = "wasm32"))]
+    std::fs::read(path).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     if std::env::args().skip(1).any(|a| a == "--mcp") {
         mcp::serve();
@@ -361,6 +382,10 @@ impl App {
             Ok(r) => r,
             Err(e) => return self.say(format!("could not open {}: {e}", path.display())),
         };
+        self.open_bytes(path, raw);
+    }
+
+    fn open_bytes(&mut self, path: &Path, raw: Vec<u8>) {
         let data = match yaz0::decompress_if_needed(&raw) {
             Ok(d) => d,
             Err(e) => return self.say(format!("could not decompress {}: {e}", path.display())),
@@ -667,9 +692,15 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.themes.apply(ctx);
         let th = self.themes.theme().clone();
-        self.console.keys(ctx);
+        if !WEB {
+            self.console.keys(ctx);
+        }
         self.numpad.poll(ctx);
-        help::keys(self, ctx);
+        if !WEB {
+            help::keys(self, ctx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        web::tick(self, ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             self.open_paths(&dropped);
@@ -734,6 +765,9 @@ impl eframe::App for App {
             }
         }
 
+        #[cfg(target_arch = "wasm32")]
+        web::bars(self, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
         egui::TopBottomPanel::top("menu").frame(theme::panel_frame(&th)).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if theme::button(ui, &th, "Open…", "Open models and archives (.arc .bmd .bdl …)", false, true).clicked() {
@@ -791,6 +825,7 @@ impl eframe::App for App {
             });
         });
 
+        #[cfg(not(target_arch = "wasm32"))]
         egui::TopBottomPanel::top("tabs").frame(theme::panel_frame(&th)).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some(tex) = self.themes.logo(ctx) {
@@ -949,6 +984,8 @@ impl eframe::App for App {
                 self.env.place_sel = None;
             }
             let d = response.drag_delta();
+            #[cfg(target_arch = "wasm32")]
+            let used = used || web::touch(self, ctx);
             if shape_tab || used {
             } else if response.dragged_by(egui::PointerButton::Primary) {
                 self.camera.orbit(d.x, d.y);

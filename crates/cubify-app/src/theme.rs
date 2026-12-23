@@ -365,12 +365,19 @@ pub fn all() -> (Vec<Theme>, Vec<String>) {
 }
 
 pub fn saved_choice() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::recall("theme");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let t = std::fs::read_to_string(settings_file()).ok()?;
     let v: serde_json::Value = serde_json::from_str(&t).ok()?;
     v.get("theme").and_then(|x| x.as_str()).map(|s| s.to_string())
+    }
 }
 
 pub fn save_choice(name: &str) {
+    #[cfg(target_arch = "wasm32")]
+    crate::web::remember("theme", name);
     let path = settings_file();
     let mut v: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
     if let Some(o) = v.as_object_mut() {

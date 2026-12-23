@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use cubify_formats::texedit::{self, NewTexture};
 use cubify_mesh::mesh::{self, V3};

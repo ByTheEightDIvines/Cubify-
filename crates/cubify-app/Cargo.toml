@@ -16,15 +16,30 @@ cubify-formats = { path = "../cubify-formats" }
 cubify-gx = { path = "../cubify-gx" }
 cubify-mesh = { path = "../cubify-mesh" }
 cubify-paint = { path = "../cubify-paint" }
-eframe = { version = "0.31", features = ["wgpu"] }
-rfd = "0.15"
 png = "0.18"
 jpeg-decoder = { version = "0.3", default-features = false }
 serde_json = { version = "1", features = ["preserve_order"] }
+web-time = "1.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.31", features = ["wgpu"] }
+rfd = "0.15"
+
+# The web viewer (tools/web/build.sh)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# without "glow": with both in, a page gets the simple OpenGL painter and Cubify's own drawing has nothing to draw with
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
+rfd-web = { path = "../rfd-web" }
+wgpu = { version = "24", default-features = false, features = ["webgpu", "webgl"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlInputElement", "HtmlAnchorElement", "Event", "MessageEvent", "FileList", "File", "Blob", "Response", "Location", "Url", "Navigator", "Storage"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11-dl = "2.21"

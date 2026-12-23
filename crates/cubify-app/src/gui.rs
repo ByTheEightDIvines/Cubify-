@@ -154,6 +154,10 @@ pub fn right_panel(app: &mut App, ctx: &egui::Context) {
                 ui.colored_label(th.text_dim, "This tab is being built next. Its tools will appear here.");
                 return;
             }
+            if crate::WEB {
+                viewer_panel(app, ui, &th);
+                return;
+            }
             crate::importer::panel(app, ui);
             crate::scenery::panel(app, ui);
             crate::coledit::panel(app, ui);
@@ -174,6 +178,17 @@ pub fn right_panel(app: &mut App, ctx: &egui::Context) {
             crate::theme::section(ui, &th, "Save", "Save edited stage and room files back into archives", false, |ui| save_ui(app, ui));
         });
     });
+}
+
+/// The right side of the web viewer: what there is to look at, nothing to edit or save.
+fn viewer_panel(app: &mut App, ui: &mut egui::Ui, th: &crate::theme::Theme) {
+    crate::theme::section(ui, th, "Picked", "What you clicked in the view: its model, material and textures", true, |ui| picked_ui(app, ui));
+    crate::theme::section(ui, th, "Animations", "Play, pause and scrub the loaded animations", true, |ui| anim_ui(app, ui));
+    crate::theme::section(ui, th, "Time and weather", "The stage's time of day, weather, room and lighting switches", app.env.stage.is_some(), |ui| env_ui(app, ui));
+    crate::theme::section(ui, th, "Grid & coordinates", "The floor grid, and world coordinates in the view's corner", false, |ui| crate::create::view_settings(app, ui));
+    if app.env.collision.files > 0 {
+        crate::theme::section(ui, th, "Collision", "The loaded collision (.kcl / .dzb) drawn see-through over the scene: green floor, blue wall, red ceiling", false, |ui| collision_ui(app, ui));
+    }
 }
 
 fn picked_ui(app: &mut App, ui: &mut egui::Ui) {
@@ -222,6 +237,7 @@ fn picked_ui(app: &mut App, ui: &mut egui::Ui) {
     let mut back = cull == cubify_formats::check::CULL_BACK;
     let editing = app.shape.session.as_ref().is_some_and(|ss| ss.model == m.name);
     let mut flip = None;
+    if !crate::WEB {
     ui.horizontal(|ui| {
         let r = ui.add_enabled(!editing && mat.is_some(), egui::Checkbox::new(&mut back, "Backface Culling"));
         let r = r.on_hover_text("Hide this material's faces when seen from behind, like Blender's Backface Culling. Off draws both sides (Cubify's default)");
@@ -233,6 +249,7 @@ fn picked_ui(app: &mut App, ui: &mut egui::Ui) {
             ui.colored_label(egui::Color32::from_rgb(230, 170, 60), if cull == 1 { "(culls front faces)" } else { "(culls both sides)" });
         }
     });
+    }
     if let Some(on) = flip {
         let (mi, material) = (s.mi, p.material);
         if let Err(e) = set_backface(app, mi, material, on) {
@@ -331,7 +348,7 @@ fn env_ui(app: &mut App, ui: &mut egui::Ui) {
             ui.checkbox(&mut e.sunmoon, "Sun/moon light").on_hover_text("Light from the sun by day and the moon by night");
             ui.checkbox(&mut e.actor_light, "Actor light").on_hover_text("The lighting the game gives characters and objects");
         });
-        if e.stage.is_some() {
+        if e.stage.is_some() && !crate::WEB {
             let id = egui::Id::new("fog_distance_edit");
             let now = e.state().map(|s| [s.p.fog_start_z, s.p.fog_end_z]).unwrap_or([500.0, 120000.0]);
             let mut v: [f32; 2] = ui.data_mut(|d| *d.get_temp_mut_or(id, now));

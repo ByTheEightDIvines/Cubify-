@@ -146,6 +146,14 @@ fn floor_under(app: &App, o: V3, d: V3) -> Option<V3> {
 
 // ---- view input: the gizmo, Shift+right-click (cursor), Ctrl+right-click (point) ----
 
+/// The web viewer on a phone leaves it out: it would cover the model.
+fn shows_gizmo(_ctx: &egui::Context) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return !crate::web::phone(_ctx);
+    #[cfg(not(target_arch = "wasm32"))]
+    true
+}
+
 fn gizmo_centre(rect: egui::Rect) -> (Pos2, f32) {
     (rect.right_top() + egui::vec2(-62.0, 62.0), 46.0)
 }
@@ -192,7 +200,8 @@ pub fn look_from(app: &mut App, yaw: f32, pitch: f32) {
 pub fn view_input(app: &mut App, ctx: &egui::Context, rect: egui::Rect, resp: &egui::Response) -> bool {
     let (c, r) = gizmo_centre(rect);
     let press = resp.interact_pointer_pos();
-    let on_gizmo = |p: Option<Pos2>| p.is_some_and(|p| p.distance(c) <= r);
+    let gizmo = shows_gizmo(ctx);
+    let on_gizmo = |p: Option<Pos2>| gizmo && p.is_some_and(|p| p.distance(c) <= r);
     if resp.drag_started_by(egui::PointerButton::Primary) && on_gizmo(press) {
         app.create.gizmo_drag = true;
     }
@@ -215,7 +224,7 @@ pub fn view_input(app: &mut App, ctx: &egui::Context, rect: egui::Rect, resp: &e
     if resp.clicked_by(egui::PointerButton::Secondary) {
         let (shift, ctrl) = ctx.input(|i| (i.modifiers.shift, i.modifiers.command));
         let at = press.map(|p| spot_under(app, rect, p));
-        if let (true, Some(at)) = (shift, at) {
+        if let (true, Some(at), false) = (shift, at, crate::WEB) {
             app.create.cursor = at;
             return true;
         }
@@ -238,7 +247,7 @@ pub fn overlay(app: &mut App, ui: &egui::Ui, rect: egui::Rect, mouse: Option<Pos
         front.then(|| rect.min + egui::vec2(q[0], q[1]))
     };
     // the 3D cursor: Blender's red-and-white ring with a cross
-    if let Some(c) = to_screen(app.create.cursor) {
+    if let Some(c) = to_screen(app.create.cursor).filter(|_| !crate::WEB) {
         for k in 0..8 {
             let (a0, a1) = (k as f32 / 8.0 * std::f32::consts::TAU, (k + 1) as f32 / 8.0 * std::f32::consts::TAU);
             let col = if k % 2 == 0 { Color32::from_rgb(230, 50, 50) } else { Color32::WHITE };
@@ -255,19 +264,21 @@ pub fn overlay(app: &mut App, ui: &egui::Ui, rect: egui::Rect, mouse: Option<Pos
     }
     // the navigation gizmo
     let (gc, gr) = gizmo_centre(rect);
-    let hover = mouse.filter(|m| m.distance(gc) <= gr);
-    p.circle_filled(gc, gr, Color32::from_rgba_unmultiplied(40, 40, 50, if hover.is_some() { 110 } else { 60 }));
-    for (at, col, name, _, positive) in gizmo_axes(app, rect) {
-        let hot = hover.is_some_and(|m| m.distance(at) <= 11.0);
-        if positive {
-            p.line_segment([gc, at], Stroke::new(2.0, col));
-            p.circle_filled(at, if hot { 11.0 } else { 9.0 }, col);
-            p.text(at, egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(11.0), Color32::BLACK);
-        } else {
-            p.circle_filled(at, if hot { 9.0 } else { 7.0 }, col.gamma_multiply(0.35));
-            p.circle_stroke(at, if hot { 9.0 } else { 7.0 }, Stroke::new(1.5, col));
-            if hot {
-                p.text(at, egui::Align2::CENTER_CENTER, format!("-{name}"), egui::FontId::proportional(10.0), Color32::WHITE);
+    if shows_gizmo(ui.ctx()) {
+        let hover = mouse.filter(|m| m.distance(gc) <= gr);
+        p.circle_filled(gc, gr, Color32::from_rgba_unmultiplied(40, 40, 50, if hover.is_some() { 110 } else { 60 }));
+        for (at, col, name, _, positive) in gizmo_axes(app, rect) {
+            let hot = hover.is_some_and(|m| m.distance(at) <= 11.0);
+            if positive {
+                p.line_segment([gc, at], Stroke::new(2.0, col));
+                p.circle_filled(at, if hot { 11.0 } else { 9.0 }, col);
+                p.text(at, egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(11.0), Color32::BLACK);
+            } else {
+                p.circle_filled(at, if hot { 9.0 } else { 7.0 }, col.gamma_multiply(0.35));
+                p.circle_stroke(at, if hot { 9.0 } else { 7.0 }, Stroke::new(1.5, col));
+                if hot {
+                    p.text(at, egui::Align2::CENTER_CENTER, format!("-{name}"), egui::FontId::proportional(10.0), Color32::WHITE);
+                }
             }
         }
     }
@@ -282,7 +293,9 @@ pub fn overlay(app: &mut App, ui: &egui::Ui, rect: egui::Rect, mouse: Option<Pos
                 lines.push(format!("Mouse on grid  X {:.1}  Z {:.1}", z(w[0]), z(w[2])));
             }
         }
-        lines.push(format!("3D cursor  {}", f3(app.create.cursor)));
+        if !crate::WEB {
+            lines.push(format!("3D cursor  {}", f3(app.create.cursor)));
+        }
         if let Some(c) = selection_centre(app) {
             lines.push(format!("Selection  {}", f3(c)));
         }

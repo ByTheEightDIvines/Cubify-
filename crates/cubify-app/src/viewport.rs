@@ -118,11 +118,24 @@ pub struct Viewport {
     marks: Option<crate::marks::Marks>,
     grid: Option<crate::grid::Grid>,
     colview: Option<crate::colview::ColView>,
+    over_pipe: Option<wgpu::RenderPipeline>,
     pub models: Vec<GpuModel>,
     pub shade: bool,
     pub ambient: f32,
     pub background: [f64; 3],
 }
+
+/// Writes the picture's own values into an sRGB texture unchanged: undoes the encoding the texture puts on.
+const OVER_WGSL: &str = "
+@group(0) @binding(0) var pic: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(pic, vec2<i32>(p.xy), 0);
+    let lin = select(pow((c.rgb + 0.055) / 1.055, vec3<f32>(2.4)), c.rgb / 12.92, c.rgb <= vec3<f32>(0.04045));
+    return vec4<f32>(lin, c.a);
+}";
 
 struct Target {
     size: [u32; 2],
@@ -131,6 +144,8 @@ struct Target {
     _depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
     egui_id: egui::TextureId,
+    /// WebGL only: the picture drawn over into an sRGB texture (it can't look at one texture as two formats).
+    over: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 fn gx_wrap(w: u8) -> wgpu::AddressMode {
@@ -330,6 +345,7 @@ impl Viewport {
             marks: None,
             grid: None,
             colview: None,
+            over_pipe: None,
             models: Vec::new(),
             shade: false,
             ambient: 1.0,
@@ -835,6 +851,18 @@ impl Viewport {
             b.draw(rs, &mut encoder, &t._color, &t.color_view, size, p);
         }
         self.draw_marks(rs, &mut encoder, &cv, &dv, look, size[0] as f32 / size[1] as f32);
+        if let (Some((view, bind)), Some(pipe)) = (self.target.as_ref().and_then(|t| t.over.as_ref()), &self.over_pipe) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cubify to sRGB"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
         rs.queue.submit(Some(encoder.finish()));
         let t = self.target.as_ref().expect("target");
         t.egui_id
@@ -1100,6 +1128,7 @@ impl Viewport {
             return;
         }
         let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
+        let two_formats = rs.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::VIEW_FORMATS);
         let color = rs.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("cubify colour"),
             size: extent,
@@ -1108,10 +1137,14 @@ impl Viewport {
             dimension: wgpu::TextureDimension::D2,
             format: COLOR_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[COLOR_VIEW_SRGB],
+            view_formats: if two_formats { &[COLOR_VIEW_SRGB] } else { &[] },
         });
         let color_view = color.create_view(&Default::default());
-        let show_view = color.create_view(&wgpu::TextureViewDescriptor { format: Some(COLOR_VIEW_SRGB), ..Default::default() });
+        let over = (!two_formats).then(|| self.over(&rs.device, extent, &color_view));
+        let show_view = match &over {
+            Some((v, _)) => v.clone(),
+            None => color.create_view(&wgpu::TextureViewDescriptor { format: Some(COLOR_VIEW_SRGB), ..Default::default() }),
+        };
         let depth = rs.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("cubify depth"),
             size: extent,
@@ -1131,7 +1164,42 @@ impl Viewport {
             }
             None => renderer.register_native_texture(&rs.device, &show_view, wgpu::FilterMode::Linear),
         };
-        self.target = Some(Target { size, _color: color, color_view, _depth: depth, depth_view, egui_id });
+        self.target = Some(Target { size, _color: color, color_view, _depth: depth, depth_view, egui_id, over });
+    }
+
+    fn over(&mut self, device: &wgpu::Device, size: wgpu::Extent3d, from: &wgpu::TextureView) -> (wgpu::TextureView, wgpu::BindGroup) {
+        let pipe = self.over_pipe.get_or_insert_with(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("to sRGB"), source: wgpu::ShaderSource::Wgsl(OVER_WGSL.into()) });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("to sRGB"),
+                layout: None,
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(COLOR_VIEW_SRGB.into())] }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        });
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("cubify shown"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLOR_VIEW_SRGB,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("to sRGB"),
+            layout: &pipe.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(from) }],
+        });
+        (view, bind)
     }
 
     #[allow(dead_code)]

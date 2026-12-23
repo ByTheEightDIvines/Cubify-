@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use cubify_mesh::mesh::{self, V3};
 use cubify_mesh::sculpt::{self, Brush, Settings};

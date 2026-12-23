@@ -1,0 +1,8 @@
+[package]
+name = "rfd-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stands in for the rfd crate in Cubify's web viewer: a browser has no blocking file dialogs, so every one answers 'cancelled'. (The viewer opens files its own way, in cubify-app/src/web.rs.)"
+
+[dependencies]

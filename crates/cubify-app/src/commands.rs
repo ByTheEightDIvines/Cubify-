@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::Instant;
+use web_time::Instant;
 
 use eframe::egui_wgpu::RenderState;
 use serde_json::{json, Value};

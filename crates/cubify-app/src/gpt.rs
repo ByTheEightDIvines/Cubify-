@@ -38,7 +38,7 @@ pub fn start(prompt: &str) -> Result<Job, String> {
     if prompt.is_empty() {
         return Err("say what to paint, e.g.  gpt make the tunic dark red with gold trim".into());
     }
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let stamp = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let dir = crate::theme::folder().parent().map(|p| p.to_path_buf()).unwrap_or_else(std::env::temp_dir).join("gpt").join(stamp.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let text = instructions(prompt, &dir);

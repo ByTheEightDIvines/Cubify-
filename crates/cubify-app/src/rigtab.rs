@@ -29,7 +29,7 @@ pub struct RigState {
     pub pose: HashMap<usize, [f32; 3]>,
     painting: bool,
     last_hit: Option<V3>,
-    last_push: Option<std::time::Instant>,
+    last_push: Option<web_time::Instant>,
     pub msg: String,
 }
 
@@ -256,7 +256,7 @@ pub fn view_input(app: &mut App, ctx: &egui::Context, rect: egui::Rect, resp: &e
         if let Some(s) = app.shape.session.as_mut() {
             s.changed();
         }
-        app.rig.last_push = Some(std::time::Instant::now());
+        app.rig.last_push = Some(web_time::Instant::now());
     }
     ctx.request_repaint();
 }

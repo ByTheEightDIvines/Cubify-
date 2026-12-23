@@ -5,7 +5,7 @@
 //! `commands::run`.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use web_time::Instant;
 
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
 use serde_json::{json, Value};
