@@ -408,6 +408,8 @@ meshes.push(json!({
     }]
 }));
 
+}
+
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
