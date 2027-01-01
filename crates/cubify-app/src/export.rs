@@ -355,13 +355,61 @@ fn write_gltf(scene: &Scene, path: &Path, glb: bool) -> Result<Vec<PathBuf>, Str
         let uvb: Vec<u8> = p.uv.iter().flat_map(|x| x.iter().flat_map(|f| f.to_le_bytes())).collect();
         let uv = push_view(&mut bin, &uvb, Some(34962));
         accessors.push(json!({ "bufferView": uv, "componentType": 5126, "count": p.uv.len(), "type": "VEC2" }));
-        let ua = accessors.len() - 1;
-        let ib: Vec<u8> = p.tris.iter().flat_map(|t| t.iter().flat_map(|i| i.to_le_bytes())).collect();
-        let iv = push_view(&mut bin, &ib, Some(34963));
-        accessors.push(json!({ "bufferView": iv, "componentType": 5125, "count": p.tris.len() * 3, "type": "SCALAR" }));
-        let ia = accessors.len() - 1;
-        meshes.push(json!({ "name": p.name, "primitives": [{ "attributes": { "POSITION": pa, "NORMAL": na, "TEXCOORD_0": ua }, "indices": ia, "material": p.mat }] }));
-    }
+
+let ua = accessors.len() - 1;
+
+// Export vertex colors as glTF COLOR_0.
+let mut attributes = json!({
+    "POSITION": pa,
+    "NORMAL": na,
+    "TEXCOORD_0": ua
+});
+
+if !p.col.is_empty() && p.col.len() == p.pos.len() {
+    let cb: Vec<u8> = p.col
+        .iter()
+        .flat_map(|rgba| rgba.iter().flat_map(|f| f.to_le_bytes()))
+        .collect();
+
+    let cv = push_view(&mut bin, &cb, Some(34962));
+
+    accessors.push(json!({
+        "bufferView": cv,
+        "componentType": 5126,
+        "count": p.col.len(),
+        "type": "VEC4"
+    }));
+
+    let ca = accessors.len() - 1;
+    attributes["COLOR_0"] = json!(ca);
+}
+
+let ib: Vec<u8> = p.tris.iter()
+    .flat_map(|t| t.iter().flat_map(|i| i.to_le_bytes()))
+    .collect();
+
+let iv = push_view(&mut bin, &ib, Some(34963));
+
+accessors.push(json!({
+    "bufferView": iv,
+    "componentType": 5125,
+    "count": p.tris.len() * 3,
+    "type": "SCALAR"
+}));
+
+let ia = accessors.len() - 1;
+
+meshes.push(json!({
+    "name": p.name,
+    "primitives": [{
+        "attributes": attributes,
+        "indices": ia,
+        "material": p.mat
+    }]
+}));
+
+}
+
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
